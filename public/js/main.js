@@ -1954,7 +1954,13 @@ window.showPaymentInterface = async function(tournamentId, btnElement = null) {
         btnElement.disabled = true;
     }
 
-    const tournament = tournaments.find(t => t.id === tournamentId);
+    let tournament = tournaments.find(t => t.id === tournamentId);
+    if (!tournament) {
+        try {
+            const tSnap = await getDoc(doc(db, "tournaments", tournamentId));
+            if (tSnap.exists()) tournament = { id: tSnap.id, ...tSnap.data() };
+        } catch (_) {}
+    }
     
     try {
         // Fix 404 Endpoint Mismatch: Use relative path up one directory for subfolder hosting support (GitHub Pages)
@@ -1966,7 +1972,7 @@ window.showPaymentInterface = async function(tournamentId, btnElement = null) {
             tournamentId, 
             tournament?.title || "Tournament", 
             tournament?.entryFee || 0, 
-            window.currentTournamentCategory === 'upcoming' // Pass isUpcoming flag
+            (tournament?.category === 'upcoming' || window.currentTournamentCategory === 'upcoming') // Pass isUpcoming flag
         );
     } catch (error) {
         console.error("[PAYMENT] 404 or Load Error:", error);
@@ -6055,31 +6061,32 @@ async function showApprovedReviewInterface(tournamentId, userId) {
         }
         
         // Open the join modal but show review state
-        document.getElementById("joinTournamentModal").style.display = "block";
-        document.getElementById("viewerBlocker").style.display = "none";
-        document.getElementById("registrationContainer").style.display = "block";
+        const jtm = document.getElementById("joinTournamentModal"); if (jtm) jtm.style.display = "block";
+        const vb = document.getElementById("viewerBlocker"); if (vb) vb.style.display = "none";
+        const rc = document.getElementById("registrationContainer"); if (rc) rc.style.display = "block";
         document.body.style.overflow = "hidden";
         
         // Fill tournament header info
-        document.getElementById("joinTournamentTitle").textContent = tournament.title;
-        document.getElementById("joinPrizeFirst").textContent = tournament.prize?.first || 0;
-        document.getElementById("prizeFirst").textContent = tournament.prize?.first || 0;
-        document.getElementById("prizeSecond").textContent = (tournament.prize?.second !== null && tournament.prize?.second !== undefined && Number(tournament.prize?.second) > 0) ? tournament.prize.second : "None";
-        document.getElementById("prizeThird").textContent = (tournament.prize?.third !== null && tournament.prize?.third !== undefined && Number(tournament.prize?.third) > 0) ? tournament.prize.third : "None";
-        const _jed = document.getElementById("joinEntryFeeDisplay"); if (_jed) _jed.textContent = tournament.entryFee;
-        const _d2c = document.getElementById("joinEntryFeeDisplay2"); if (_d2c) _d2c.textContent = tournament.entryFee;
-        const _pa = document.getElementById("paymentAmount"); if (_pa) _pa.textContent = tournament.entryFee;
+        const jtt = document.getElementById("joinTournamentTitle"); if (jtt) jtt.textContent = tournament.title || "";
+        const jpf = document.getElementById("joinPrizeFirst"); if (jpf) jpf.textContent = tournament.prize?.first || 0;
+        const pf = document.getElementById("prizeFirst"); if (pf) pf.textContent = tournament.prize?.first || 0;
+        const ps = document.getElementById("prizeSecond"); if (ps) ps.textContent = (tournament.prize?.second !== null && tournament.prize?.second !== undefined && Number(tournament.prize?.second) > 0) ? tournament.prize.second : "None";
+        const pt = document.getElementById("prizeThird"); if (pt) pt.textContent = (tournament.prize?.third !== null && tournament.prize?.third !== undefined && Number(tournament.prize?.third) > 0) ? tournament.prize.third : "None";
+        const _jed = document.getElementById("joinEntryFeeDisplay"); if (_jed) _jed.textContent = tournament.entryFee || 0;
+        const _d2c = document.getElementById("joinEntryFeeDisplay2"); if (_d2c) _d2c.textContent = tournament.entryFee || 0;
+        const _pa = document.getElementById("paymentAmount"); if (_pa) _pa.textContent = tournament.entryFee || 0;
 
         // Consistent dynamic timing display
-    const dateStr = tournament.eventDate ? new Date(tournament.eventDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : "TBA";
-    const timeStr = tournament.eventTime || "TBA";
-    const joinStartTimeEl = document.getElementById("joinStartTime");
-    if (joinStartTimeEl) {
-        joinStartTimeEl.textContent = `${dateStr} at ${timeStr}`; // Consistent display for both
-    }
+        const dateStr = tournament.eventDate ? new Date(tournament.eventDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : "TBA";
+        const timeStr = tournament.eventTime || "TBA";
+        const joinStartTimeEl = document.getElementById("joinStartTime");
+        if (joinStartTimeEl) {
+            joinStartTimeEl.textContent = `${dateStr} at ${timeStr}`;
+        }
         
         // Fill locked user data (NON-EDITABLE)
-        const verifiedTick = regData.status === "approved" ? ' <span style="color:#00ff88;font-size:11px;margin-left:5px;">✓ Verified</span>' : '';
+        const isApproved = (regData.status === "approved" || regData.status === "accepted");
+        const verifiedTick = isApproved ? ' <span style="color:#00ff88;font-size:11px;margin-left:5px;">✓ Verified</span>' : '';
         const displayEmail = userProfile?.email || currentUser?.email || regData.leaderEmail || "N/A";
         const displayAge   = userProfile?.age ? (userProfile.age + " years") : "N/A";
         const displayTeam  = regData.teamName || userProfile?.teamName || "N/A";
@@ -6128,7 +6135,7 @@ async function showApprovedReviewInterface(tournamentId, userId) {
                     uidInput.style.color = "#888";
                     if (playerLabel) {
                         playerLabel.innerHTML = playerLabel.innerHTML.split('<span')[0].trim(); // Clear old status
-                        if (verifiedStatus[`p${i}`] || regData.status === "approved") {
+                        if (verifiedStatus[`p${i}`] || isApproved) {
                             playerLabel.innerHTML += ` <span style="color:#00ff88;font-size:11px;">✓ Verified</span>`;
                         } else {
                             playerLabel.innerHTML += ` <span style="color:#ffd700;font-size:11px;">(Pending Verification)</span>`;
@@ -6162,7 +6169,7 @@ async function showApprovedReviewInterface(tournamentId, userId) {
             phoneInput.style.background = "#2a2a2a";
             phoneInput.style.color = "#888";
             const pLabel = phoneInput.previousElementSibling;
-            if (pLabel && regData.status === "approved") {
+            if (pLabel && isApproved) {
                 pLabel.innerHTML = pLabel.innerHTML.split('<span')[0].trim() + ` <span style="color:#00ff88;font-size:11px;margin-left:5px;">✓ Verified</span>`;
             }
         }
@@ -6174,7 +6181,7 @@ async function showApprovedReviewInterface(tournamentId, userId) {
             emailInput.style.background = "#2a2a2a";
             emailInput.style.color = "#888";
             const eLabel = emailInput.previousElementSibling;
-            if (eLabel && regData.status === "approved") {
+            if (eLabel && isApproved) {
                 eLabel.innerHTML = eLabel.innerHTML.split('<span')[0].trim() + ` <span style="color:#00ff88;font-size:11px;margin-left:5px;">✓ Verified</span>`;
             }
         }
