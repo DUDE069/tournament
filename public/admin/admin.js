@@ -2246,108 +2246,40 @@ window.calculatePrizeDistribution = function (entryFee, numberOfTeams, adminPerc
     };
 };
 
-window.selectEntryFeePreset = function (amount) {
-    const feeInput = document.getElementById("tournamentFee");
-    if (!feeInput) return;
-    feeInput.value = amount;
-
-    // Highlight active preset button
-    document.querySelectorAll(".preset-fee-btn").forEach(btn => {
-        if (btn.textContent.trim() === `₹${amount}`) {
-            btn.classList.add("active");
-        } else {
-            btn.classList.remove("active");
-        }
-    });
-
-    window.updatePrizeAutoFill(false);
-};
-
 window.updatePrizeAutoFill = function (isManualPrizeEdit = false) {
+    if (isManualPrizeEdit) return; // Do not overwrite when admin is manually entering custom prize values
+
     const feeInput = document.getElementById("tournamentFee");
     const slotsInput = document.getElementById("tournamentTotalSlots");
-    const slider = document.getElementById("adminCutSlider");
-    const sliderDisplay = document.getElementById("adminCutDisplay");
-    const autoToggle = document.getElementById("autoCalculatePrizesToggle");
-
     const p1Input = document.getElementById("prizeFirst");
     const p2Input = document.getElementById("prizeSecond");
     const p3Input = document.getElementById("prizeThird");
 
-    const sumTotalEl = document.getElementById("summaryTotalCollection");
-    const sumAdminEl = document.getElementById("summaryAdminPool");
-    const sumPrizeEl = document.getElementById("summaryPrizePool");
-    const badgeEl = document.getElementById("summaryGuaranteeBadge");
-
     const fee = Number(feeInput?.value) || 0;
     const slots = Math.max(2, Number(slotsInput?.value) || 12);
-    const adminPct = Number(slider?.value) || 25;
 
-    if (sliderDisplay) sliderDisplay.textContent = `${adminPct}%`;
-
-    const calc = window.calculatePrizeDistribution(fee, slots, adminPct);
-
-    // If auto-fill toggle is ON and not a manual edit of the prize inputs, update the input fields
-    if (autoToggle?.checked && !isManualPrizeEdit) {
-        if (p1Input) p1Input.value = calc.firstPrize || "";
-        if (p2Input) p2Input.value = calc.secondPrize || "";
-        if (p3Input) p3Input.value = calc.thirdPrize || "";
+    if (fee <= 0) {
+        if (p1Input) p1Input.value = "";
+        if (p2Input) p2Input.value = "";
+        if (p3Input) p3Input.value = "";
+        return;
     }
 
-    // Determine values to show in summary: either what is currently typed or calculated
-    const curP1 = Number(p1Input?.value) || 0;
-    const curP2 = Number(p2Input?.value) || 0;
-    const curP3 = Number(p3Input?.value) || 0;
-    const curPrizeTotal = curP1 + curP2 + curP3;
-    const effectiveAdminPool = calc.totalCollection - curPrizeTotal;
-
-    if (sumTotalEl) sumTotalEl.textContent = `₹${calc.totalCollection.toLocaleString('en-IN')}`;
-    if (sumPrizeEl) sumPrizeEl.textContent = `₹${curPrizeTotal.toLocaleString('en-IN')}`;
-    if (sumAdminEl) {
-        sumAdminEl.textContent = `₹${effectiveAdminPool.toLocaleString('en-IN')}`;
-        sumAdminEl.style.color = effectiveAdminPool < 0 ? "#ff4444" : "var(--gold)";
-    }
-
-    if (badgeEl) {
-        if (fee <= 0) {
-            badgeEl.innerHTML = `<span style="color:var(--muted);">ℹ️ Enter an entry fee or select a quick preset to auto-fill prizes.</span>`;
-        } else if (effectiveAdminPool < 0) {
-            badgeEl.innerHTML = `<span style="color:#ff4444;font-weight:700;">⚠️ Deficit Warning: Admin pool is negative (-₹${Math.abs(effectiveAdminPool)}). Current prizes exceed total collection!</span>`;
-        } else if (calc.warning) {
-            badgeEl.innerHTML = `<span style="color:#ffaa00;font-weight:700;">${calc.warning}</span>`;
-        } else if (curP3 >= fee && fee > 0) {
-            const subsidNote = calc.guaranteeApplied
-                ? ` (100% entry fee returned, subsidized by ₹${calc.guaranteeDifference} from NPC cut)`
-                : ` (3rd prize ₹${curP3} exceeds entry fee ₹${fee})`;
-            badgeEl.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ 3rd Place Guaranteed: ₹${curP3}${subsidNote} · Admin Cut: ₹${effectiveAdminPool}</span>`;
-        } else if (curP3 > 0 && curP3 < fee) {
-            badgeEl.innerHTML = `<span style="color:#ffaa00;">⚠️ Notice: 3rd prize (₹${curP3}) is less than entry fee (₹${fee}). Check Auto-fill to guarantee 100% entry fee return.</span>`;
-        } else {
-            badgeEl.innerHTML = `<span style="color:var(--green);">✅ Prize distribution valid: Total ₹${calc.totalCollection}.</span>`;
-        }
-    }
+    const calc = window.calculatePrizeDistribution(fee, slots, 25);
+    if (p1Input) p1Input.value = calc.firstPrize || 0;
+    if (p2Input) p2Input.value = calc.secondPrize || 0;
+    if (p3Input) p3Input.value = calc.thirdPrize || 0;
 };
 
 function setupPrizeAutoFillListeners() {
     const feeInput = document.getElementById("tournamentFee");
     const slotsInput = document.getElementById("tournamentTotalSlots");
-    const slider = document.getElementById("adminCutSlider");
-    const autoToggle = document.getElementById("autoCalculatePrizesToggle");
     const p1Input = document.getElementById("prizeFirst");
     const p2Input = document.getElementById("prizeSecond");
     const p3Input = document.getElementById("prizeThird");
 
-    feeInput?.addEventListener("input", () => {
-        const val = feeInput.value;
-        document.querySelectorAll(".preset-fee-btn").forEach(btn => {
-            btn.classList.toggle("active", btn.textContent.trim() === `₹${val}`);
-        });
-        window.updatePrizeAutoFill(false);
-    });
-
+    feeInput?.addEventListener("input", () => window.updatePrizeAutoFill(false));
     slotsInput?.addEventListener("input", () => window.updatePrizeAutoFill(false));
-    slider?.addEventListener("input", () => window.updatePrizeAutoFill(false));
-    autoToggle?.addEventListener("change", () => window.updatePrizeAutoFill(false));
 
     [p1Input, p2Input, p3Input].forEach(inp => {
         inp?.addEventListener("input", () => window.updatePrizeAutoFill(true));
@@ -2424,19 +2356,21 @@ window.addTournament = async function () {
                 third: Number(document.getElementById("prizeThird")?.value) || 0
             };
 
+            const eventDate = document.getElementById("tournamentEventDate")?.value;
+            const eventTime = document.getElementById("tournamentEventTime")?.value;
+
+            if (eventDate) tournamentData.eventDate = eventDate;
+            if (eventTime) tournamentData.eventTime = eventTime;
+
             if (category === 'upcoming') {
-                const eventDate = document.getElementById("tournamentEventDate")?.value;
-                const eventTime = document.getElementById("tournamentEventTime")?.value;
-                const transitionTime = document.getElementById("tournamentTransitionTime")?.value; // Hidden timer
+                const transitionTime = document.getElementById("tournamentTransitionTime")?.value; // Optional timer
 
                 if (!eventDate || !eventTime) {
                     showToast("Event Date and Time are required for Upcoming tournaments.", "error");
                     btn.textContent = originalText; btn.disabled = false; return;
                 }
 
-                tournamentData.eventDate = eventDate;
-                tournamentData.eventTime = eventTime;
-                tournamentData.transitionTime = transitionTime || null;
+                if (transitionTime) tournamentData.transitionTime = transitionTime;
 
                 // 🌟 Auto-create Calendar Event (Blue/Upcoming)
                 await addDoc(collection(db, "calendarEvents"), {
@@ -2445,6 +2379,16 @@ window.addTournament = async function () {
                     type: 'upcoming', // Blue color in your calendar
                     prize: tournamentData.prize.first,
                     description: `Upcoming ${tournamentData.mode} Tournament`,
+                    createdAt: serverTimestamp()
+                });
+            } else if (category === 'ongoing' && eventDate) {
+                // Also create calendar event for ongoing tournament if date was provided!
+                await addDoc(collection(db, "calendarEvents"), {
+                    date: eventDate,
+                    title: `🎮 ${title}`,
+                    type: 'today', // Green color in calendar
+                    prize: tournamentData.prize.first,
+                    description: `Ongoing ${tournamentData.mode} Tournament`,
                     createdAt: serverTimestamp()
                 });
             }
@@ -2458,8 +2402,17 @@ window.addTournament = async function () {
 
         // Reset Form Inputs
         document.getElementById("tournamentTitle").value = "";
-        if (document.getElementById("limitedInfoParagraph")) document.getElementById("limitedInfoParagraph").value = "";
         if (document.getElementById("tournamentFee")) document.getElementById("tournamentFee").value = "";
+        if (document.getElementById("tournamentEventDate")) document.getElementById("tournamentEventDate").value = "";
+        if (document.getElementById("tournamentEventTime")) document.getElementById("tournamentEventTime").value = "";
+        if (document.getElementById("tournamentDuration")) document.getElementById("tournamentDuration").value = "60";
+        if (document.getElementById("tournamentTotalSlots")) document.getElementById("tournamentTotalSlots").value = "12";
+        if (document.getElementById("prizeFirst")) document.getElementById("prizeFirst").value = "";
+        if (document.getElementById("prizeSecond")) document.getElementById("prizeSecond").value = "";
+        if (document.getElementById("prizeThird")) document.getElementById("prizeThird").value = "";
+        if (document.getElementById("tournamentTransitionTime")) document.getElementById("tournamentTransitionTime").value = "";
+        if (document.getElementById("limitedInfoParagraph")) document.getElementById("limitedInfoParagraph").value = "";
+        if (document.getElementById("limitedEventDate")) document.getElementById("limitedEventDate").value = "";
 
     } catch (err) {
         console.error("[TOURNAMENT] Add Tournament Error:", err.message, err);
@@ -5786,30 +5739,13 @@ window.openEditTournamentModal = async function (tournamentId) {
                         Entry Fee (₹)
                     </label>
                     <input type="number" id="editTourneyFee" min="0" value="${entryFee}" placeholder="0" style="width:100%; box-sizing:border-box; padding:10px 12px; background:#0e0e12; color:#00ff88; border:1px solid #333; border-radius:8px; font-family:inherit; font-size:14px; font-weight:700;">
-                    <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
-                        <span style="font-size:10px; color:#888; align-self:center;">Presets:</span>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=20; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹20</button>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=30; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹30</button>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=40; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹40</button>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=50; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹50</button>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=60; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹60</button>
-                        <button type="button" onclick="document.getElementById('editTourneyFee').value=100; window.autoCalculateEditTourneyPrizes();" style="background:#222; border:1px solid #444; color:#ccc; padding:2px 7px; border-radius:4px; font-size:11px; cursor:pointer;">₹100</button>
-                    </div>
                 </div>
                 <div>
                     <label style="display:block; color:#ddd; font-size:12px; font-weight:700; margin-bottom:4px; text-transform:uppercase; letter-spacing:0.4px;">
                         Slot Size / Max Teams
                     </label>
                     <input type="number" id="editTourneySlots" min="2" max="100" value="${totalSlots}" placeholder="12" style="width:100%; box-sizing:border-box; padding:10px 12px; background:#0e0e12; color:#ffc107; border:1px solid #333; border-radius:8px; font-family:inherit; font-size:14px; font-weight:700;">
-                    <div style="margin-top:6px;">
-                        <button type="button" onclick="window.autoCalculateEditTourneyPrizes()" style="background:#1f2937; border:1px solid var(--green); color:var(--green); padding:4px 10px; border-radius:5px; font-size:11px; cursor:pointer; font-weight:700; display:inline-flex; align-items:center; gap:4px;">
-                            ⚡ Auto-Fill Prizes (100% 3rd Guarantee)
-                        </button>
-                    </div>
                 </div>
-            </div>
-            <div style="background:rgba(255, 193, 7, 0.08); border-left:3px solid #ffc107; padding:7px 10px; border-radius:4px; margin-bottom:16px; font-size:11px; color:#ffe082; line-height:1.4;">
-                💡 <b>Lobby Resizing:</b> If the tournament was planned for 12 teams but only 6 joined, reduce slot size here (e.g., 6) and click <b>Auto-Fill Prizes</b> so prize pool and 3rd place guarantee adapt immediately.
             </div>
 
             <!-- Prize Pool Distribution -->
@@ -5821,11 +5757,6 @@ window.openEditTournamentModal = async function (tournamentId) {
                     <span id="editTourneyTotalPrizeBadge" style="background:#1f2937; color:#10b981; font-size:12px; font-weight:700; padding:2px 8px; border-radius:6px; font-family:monospace; border:1px solid #374151;">
                         Total: ₹0
                     </span>
-                </div>
-                
-                <!-- Live Breakdown & Guarantee Banner -->
-                <div id="editTourneyBreakdownBanner" style="background:#16161c; border:1px solid #2a2a35; border-radius:6px; padding:8px 10px; margin-bottom:10px; font-size:11px; color:#ccc; line-height:1.4;">
-                    <span>Loading prize status...</span>
                 </div>
 
                 <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:8px;">
@@ -5969,24 +5900,9 @@ window.openEditTournamentModal = async function (tournamentId) {
         const p2Val = noP2 ? 0 : Math.max(0, Number(p2El?.value) || 0);
         const p3Val = noP3 ? 0 : Math.max(0, Number(p3El?.value) || 0);
         const totalPrizes = p1Val + p2Val + p3Val;
-        const netAdminCut = totalCollection - totalPrizes;
 
         if (badge) {
-            badge.textContent = `Total Prizes: ₹${totalPrizes.toLocaleString('en-IN')}`;
-        }
-
-        if (banner) {
-            if (fee <= 0) {
-                banner.innerHTML = `<span style="color:#aaa;">Collection: ₹${totalCollection} · Net Admin Cut: ₹${netAdminCut}</span>`;
-            } else if (netAdminCut < 0) {
-                banner.innerHTML = `<span style="color:#ff4444;font-weight:700;">⚠️ Deficit Warning: Prizes exceed collection! Admin cut is negative (-₹${Math.abs(netAdminCut)}). Total Collection: ₹${totalCollection}.</span>`;
-            } else if (!noP3 && p3Val < fee) {
-                banner.innerHTML = `<span style="color:#ffaa00;">⚠️ 3rd Prize (₹${p3Val}) is below 100% Entry Fee (₹${fee}). Click <b>Auto-Fill Prizes</b> to guarantee entry fee return.</span>`;
-            } else if (!noP3 && p3Val >= fee) {
-                banner.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ 3rd Place Guaranteed (₹${p3Val} ≥ ₹${fee}) · Collection: ₹${totalCollection} · NPC Cut: ₹${netAdminCut}</span>`;
-            } else {
-                banner.innerHTML = `<span style="color:#aaa;">Collection: ₹${totalCollection} (${slots} teams × ₹${fee}) · NPC Cut: ₹${netAdminCut}</span>`;
-            }
+            badge.textContent = `Total: ₹${totalPrizes.toLocaleString('en-IN')}`;
         }
     };
 
