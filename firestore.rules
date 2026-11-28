@@ -30,8 +30,8 @@ service cloud.firestore {
     // ==========================================
     // 2. GLOBAL ADMIN OVERRIDES & COLLECTION GROUPS
     // ==========================================
-    match /{path=**}/verifications/{docId}         { allow read, write: if isAdmin(); }
-    match /{path=**}/upcomingRegistrations/{docId} { allow read, write: if isAdmin(); }
+    match /{path=**}/verifications/{docId}         { allow read: if isAdmin() || isOwner(docId) || (isLoggedIn() && request.auth.uid in resource.data.uids); allow write: if isAdmin(); }
+    match /{path=**}/upcomingRegistrations/{docId} { allow read: if isAdmin() || isOwner(docId) || (isLoggedIn() && request.auth.uid in resource.data.uids); allow write: if isAdmin(); }
     match /{path=**}/participants/{docId}          { allow read, write: if isAdmin(); }
     match /{path=**}/transactions/{docId}          { allow read, write: if isAdmin(); }
     match /{path=**}/notifications/{docId}         { allow read, write: if isAdmin(); }
@@ -127,7 +127,7 @@ service cloud.firestore {
       
       // Payment-related 4: tournaments/{t}/verifications
       match /verifications/{docId} { 
-        allow read: if isOwner(docId) || isAdmin(); 
+        allow read: if isOwner(docId) || isAdmin() || (isLoggedIn() && request.auth.uid in resource.data.uids); 
         allow create: if isAdmin() || ((isOwner(docId) || (isLoggedIn() && request.resource.data.get('userId', '') == request.auth.uid)) 
                       && request.resource.data.get('paymentStatus', '') in ['pending', 'pending_verification'] 
                       && request.resource.data.get('status', '') != 'approved'
@@ -162,7 +162,7 @@ service cloud.firestore {
 
       // Payment-related 6: tournaments/{t}/upcomingRegistrations
       match /upcomingRegistrations/{docId} {
-        allow read: if isOwner(docId) || isAdmin();
+        allow read: if isOwner(docId) || isAdmin() || (isLoggedIn() && request.auth.uid in resource.data.uids);
         allow create: if isAdmin() || ((isOwner(docId) || (isLoggedIn() && request.resource.data.get('userId', '') == request.auth.uid)) 
                       && request.resource.data.get('paymentStatus', '') in ['pending', 'pending_verification'] 
                       && request.resource.data.get('status', '') != 'approved'
@@ -171,7 +171,7 @@ service cloud.firestore {
           request.resource.data.get('paymentStatus', '') in ['pending', 'pending_verification'] &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'paymentStatus'])
         );
-        allow delete: if isOwner(docId) || isAdmin();
+        allow delete: if isOwner(docId) || isAdmin(); 
       }
 
       match /lockedRegistrations/{docId} {

@@ -205,6 +205,35 @@ async function submitUtrVerification(tournamentId, entryFee) {
     showToast("✅ Your payment verification has been sent. It's upon admin to accept or not.", "success");
     closePaymentOverlay();
 
+    // Send in-app notification to the submitting user
+    try {
+      await addDoc(collection(db, "users", _currentUserId, "notifications"), {
+        type: "payment_submitted",
+        title: "💳 Payment Verification Pending",
+        message: `Your payment verification (UTR: ${utrInput}) has been submitted. Admin will verify your payment shortly.`,
+        tournamentId: tournamentId,
+        read: false,
+        popupShown: false,
+        createdAt: timestamp
+      });
+    } catch (e) {}
+
+    // Send push notification to user device / APK
+    try {
+      const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+      fetch(`${targetBackendUrl}/send-targeted`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uids: [_currentUserId],
+          title: "💳 Payment Verification Pending",
+          body: `Your payment verification (UTR: ${utrInput}) has been submitted. Admin will verify your payment shortly.`,
+          type: "payment_submitted",
+          actionLink: `tournament=${tournamentId}`
+        })
+      }).catch(err => console.debug("[Push] Targeted push notice:", err));
+    } catch (e) {}
+
     // 5. Asynchronously trigger the backend API to handle global UTR locking & verifications collection write
     // This allows the request to be processed without keeping the user waiting on Render cold starts.
     const backendUrl = 'https://npc-secure-backend.onrender.com/verify-utr';

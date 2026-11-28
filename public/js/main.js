@@ -333,20 +333,26 @@ window.handleUpcomingRegister = async function(tournamentId) {
     const tournament = tournaments.find(t => t.id === tournamentId);
     if (!tournament) { showMessage("Tournament not found"); return; }
 
-    // NEW: Check if user already submitted for upcoming tournament
+    // Check if user already submitted for upcoming tournament
     try {
         let exists = false;
         let isApproved = false;
         
-        let snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", currentUser.uid));
+        let snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
         if (snap.exists()) {
             exists = true;
-            isApproved = snap.data().status === 'approved';
+            isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
         } else {
-            snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
+            snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", currentUser.uid));
             if (snap.exists()) {
                 exists = true;
-                isApproved = snap.data().status === 'approved';
+                isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+            } else {
+                snap = await getDoc(doc(db, "users", currentUser.uid, "upcomingRegistrations", tournamentId));
+                if (snap.exists()) {
+                    exists = true;
+                    isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                }
             }
         }
 
@@ -1297,7 +1303,7 @@ document.getElementById('player5Container').style.display = 'none';
         return;
     }
 
-    // ── NEW: Check if user already submitted ──────────────────
+    // ── Check if user already submitted ──────────────────
     try {
         let exists = false;
         let isApproved = false;
@@ -1305,12 +1311,18 @@ document.getElementById('player5Container').style.display = 'none';
         let snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", currentUser.uid));
         if (snap.exists()) {
             exists = true;
-            isApproved = snap.data().status === 'approved';
+            isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
         } else {
             snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
             if (snap.exists()) {
                 exists = true;
-                isApproved = snap.data().status === 'approved';
+                isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+            } else {
+                snap = await getDoc(doc(db, "users", currentUser.uid, "pendingPayment", tournamentId));
+                if (snap.exists()) {
+                    exists = true;
+                    isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                }
             }
         }
 
@@ -1800,6 +1812,72 @@ document.addEventListener("DOMContentLoaded", function() {
             if (processing) processing.style.display = "none";
             window.originalApplicationData = null; // Clear edit tracking
             closeJoinModal();
+            
+            // Send In-App & Push Notification for Registration Completion
+            try {
+                await addDoc(collection(db, "users", userId, "notifications"), {
+                    type: "registration_submitted",
+                    title: "📝 Registration Submitted!",
+                    message: `Your registration for "${tournament?.title || 'Tournament'}" has been submitted and is under admin review.`,
+                    tournamentId: tournamentId,
+                    read: false,
+                    popupShown: false,
+                    createdAt: serverTimestamp()
+                });
+            } catch (notifErr) {
+                console.warn("[NOTIF] Could not write user registration notification:", notifErr);
+            }
+
+            try {
+                const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+                fetch(`${targetBackendUrl}/send-targeted`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        uids: [userId],
+                        title: "📝 Registration Submitted!",
+                        body: `Your registration for "${tournament?.title || 'Tournament'}" has been submitted and is under admin review.`,
+                        type: "registration_submitted",
+                        actionLink: `tournament=${tournamentId}`
+                    })
+                }).catch(err => console.debug("[Push] Targeted push notice:", err));
+            } catch (pushErr) {
+                console.debug("[Push] Skipped push notification:", pushErr);
+            }
+
+            // Also notify squad members if present
+            if (Array.isArray(uids) && uids.length > 1) {
+                const squadUids = uids.filter(uid => uid && uid !== userId);
+                for (const memberUid of squadUids) {
+                    try {
+                        await addDoc(collection(db, "users", memberUid, "notifications"), {
+                            type: "team_registered",
+                            title: "🎮 Team Registered!",
+                            message: `Your team "${userProfile?.teamName || 'Team'}" was registered for "${tournament?.title || 'Tournament'}" by your team leader.`,
+                            tournamentId: tournamentId,
+                            read: false,
+                            popupShown: false,
+                            createdAt: serverTimestamp()
+                        });
+                    } catch (_) {}
+                }
+                if (squadUids.length > 0) {
+                    try {
+                        const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+                        fetch(`${targetBackendUrl}/send-targeted`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                uids: squadUids,
+                                title: "🎮 Team Registered!",
+                                body: `Your team "${userProfile?.teamName || 'Team'}" was registered for "${tournament?.title || 'Tournament'}" by your team leader.`,
+                                type: "team_registered",
+                                actionLink: `tournament=${tournamentId}`
+                            })
+                        }).catch(() => {});
+                    } catch (_) {}
+                }
+            }
             
             showPopup(
                 "success", 
@@ -3303,6 +3381,35 @@ window.processUpcomingPayment = async function(tournamentId) {
             createdAt:    serverTimestamp(),
             priority:     "high"
         });
+
+        // In-app notification for the registrant
+        try {
+            await addDoc(collection(db, "users", currentUser.uid, "notifications"), {
+                type: "payment_submitted",
+                title: "💳 Payment Verification Pending",
+                message: `Your payment verification (UTR: ${utr}) for ${tournament?.title || tournamentId} has been submitted. Admin will verify your payment shortly.`,
+                tournamentId: tournamentId,
+                read: false,
+                popupShown: false,
+                createdAt: serverTimestamp()
+            });
+        } catch (_) {}
+
+        // Push notification for user APK/Web
+        try {
+            const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+            fetch(`${targetBackendUrl}/send-targeted`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    uids: [currentUser.uid],
+                    title: "💳 Payment Verification Pending",
+                    body: `Your payment verification (UTR: ${utr}) for ${tournament?.title || tournamentId} has been submitted. Admin will verify your payment shortly.`,
+                    type: "payment_submitted",
+                    actionLink: `tournament=${tournamentId}`
+                })
+            }).catch(() => {});
+        } catch (_) {}
 
         document.getElementById('upcomingPaymentModal')?.remove();
         showPopup(
@@ -5844,53 +5951,103 @@ async function showApprovedReviewInterface(tournamentId, userId) {
     // Close any existing modals
     closeJoinModal();
     
-    // Fetch the submitted data from pendingPayment
+    // Fetch the submitted data safely
     try {
         let regData = null;
         let isUpcoming = false;
-
-        // First, try to fetch from tournaments/{id}/verifications (ongoing)
-        // Check both direct ID (leader) and query by uids array (team members)
-        let snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", userId));
         let actualLeaderUid = userId;
-        
-        if (!snap.exists()) {
-            const vDocs = await getDocs(query(collection(db, "tournaments", tournamentId, "verifications"), where("uids", "array-contains", userId)));
-            if (!vDocs.empty) {
-                snap = vDocs.docs[0];
-                actualLeaderUid = snap.id;
+
+        // 1. Fetch tournament safely (from memory or Firestore fallback)
+        let tournament = tournaments.find(t => t.id === tournamentId);
+        if (!tournament) {
+            try {
+                const tSnap = await getDoc(doc(db, "tournaments", tournamentId));
+                if (tSnap.exists()) {
+                    tournament = { id: tSnap.id, ...tSnap.data() };
+                }
+            } catch (tErr) {
+                console.warn("Could not fetch tournament data:", tErr);
             }
         }
+        
+        isUpcoming = (tournament?.category === "upcoming");
 
-        if (snap.exists()) {
-            regData = snap.data();
-            // We also need to check if payment is already made. For ongoing, check participants doc.
-            const pSnap = await getDoc(doc(db, "tournaments", tournamentId, "participants", actualLeaderUid));
-            if (pSnap.exists() && pSnap.data().paymentStatus) {
-                regData.paymentStatus = pSnap.data().paymentStatus;
+        // 2. Fetch registration document directly by userId (100% security-rules safe, never throws permission-denied)
+        if (isUpcoming) {
+            const uSnap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId));
+            if (uSnap.exists()) {
+                regData = uSnap.data();
+            } else {
+                const vSnap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", userId));
+                if (vSnap.exists()) {
+                    regData = vSnap.data();
+                }
             }
         } else {
-            // If not found in verifications, try upcomingRegistrations
-            snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId));
-            if (!snap.exists()) {
-                const uDocs = await getDocs(query(collection(db, "tournaments", tournamentId, "upcomingRegistrations"), where("uids", "array-contains", userId)));
-                if (!uDocs.empty) {
-                    snap = uDocs.docs[0];
-                    actualLeaderUid = snap.id;
-                }
-            }
-
-            if (snap.exists()) {
-                regData = snap.data();
-                isUpcoming = true;
-                // For upcoming, check user's personal doc to see if paid
-                const uSnap = await getDoc(doc(db, "users", actualLeaderUid, "upcomingRegistrations", tournamentId));
-                if (uSnap.exists() && uSnap.data().paymentStatus) {
-                    regData.paymentStatus = uSnap.data().paymentStatus;
+            const vSnap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", userId));
+            if (vSnap.exists()) {
+                regData = vSnap.data();
+            } else {
+                const uSnap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId));
+                if (uSnap.exists()) {
+                    regData = uSnap.data();
+                    isUpcoming = true;
                 }
             }
         }
-        const tournament = tournaments.find(t => t.id === tournamentId);
+
+        // 3. Fallback to user profile docs if not found directly under tournament
+        if (!regData) {
+            try {
+                const userUpcomingSnap = await getDoc(doc(db, "users", userId, "upcomingRegistrations", tournamentId));
+                if (userUpcomingSnap.exists()) {
+                    regData = userUpcomingSnap.data();
+                    isUpcoming = true;
+                }
+            } catch (_) {}
+        }
+        if (!regData) {
+            try {
+                const userPendingSnap = await getDoc(doc(db, "users", userId, "pendingPayment", tournamentId));
+                if (userPendingSnap.exists()) {
+                    regData = userPendingSnap.data();
+                }
+            } catch (_) {}
+        }
+
+        // 4. Safe teammate query fallback (wrapped in try/catch so it NEVER crashes)
+        if (!regData) {
+            try {
+                const targetCol = isUpcoming ? "upcomingRegistrations" : "verifications";
+                const qDocs = await getDocs(query(collection(db, "tournaments", tournamentId, targetCol), where("uids", "array-contains", userId)));
+                if (!qDocs.empty) {
+                    const snap = qDocs.docs[0];
+                    actualLeaderUid = snap.id;
+                    regData = snap.data();
+                }
+            } catch (queryErr) {
+                console.warn("[ReviewInterface] Teammate query fallback skipped:", queryErr.message);
+            }
+        }
+
+        // 5. Check payment status from participants or personal upcoming registration
+        if (regData) {
+            if (isUpcoming) {
+                try {
+                    const uSnap = await getDoc(doc(db, "users", actualLeaderUid, "upcomingRegistrations", tournamentId));
+                    if (uSnap.exists() && uSnap.data().paymentStatus) {
+                        regData.paymentStatus = uSnap.data().paymentStatus;
+                    }
+                } catch (_) {}
+            } else {
+                try {
+                    const pSnap = await getDoc(doc(db, "tournaments", tournamentId, "participants", actualLeaderUid));
+                    if (pSnap.exists() && pSnap.data().paymentStatus) {
+                        regData.paymentStatus = pSnap.data().paymentStatus;
+                    }
+                } catch (_) {}
+            }
+        }
         
         if (!regData || !tournament) {
             showMessage("Registration data not found");
@@ -6041,7 +6198,8 @@ async function showApprovedReviewInterface(tournamentId, userId) {
             }
         }
         
-       document.getElementById('player5Container').style.display = 'none';
+        const p5El = document.getElementById('player5Container');
+        if (p5El) p5El.style.display = 'none';
 // const isUpcoming = tournament.category === 'upcoming'; // Already determined above
 const guidelinesLabel = document.querySelector('label[for="agreeGuidelines"] p');
 const agreeCheckbox = document.getElementById('agreeGuidelines');
@@ -6240,9 +6398,10 @@ if (submitBtn) {
 }
 
         
-        // Add notice banner
+        // Add notice banner safely, removing any old notice banner first
         const form = document.getElementById("tournamentJoinForm");
         if (form) {
+            document.getElementById("reviewNotice")?.remove();
             const notice = document.createElement("div");
             notice.id = "reviewNotice";
             if (regData.status === 'pending') {
