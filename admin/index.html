@@ -455,6 +455,31 @@
     .status-row .s-label { color: var(--muted); font-size: 13px; }
     .status-row .s-value { color: #fff; font-size: 13px; font-weight: 600; }
 
+    /* ── PRIZE AUTO-FILL & PRESETS ─────────────────── */
+    .preset-fee-btn {
+      background: #1e1e24;
+      color: #fff;
+      border: 1px solid #333;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .preset-fee-btn:hover {
+      background: var(--green);
+      color: #000;
+      border-color: var(--green);
+    }
+    .preset-fee-btn.active {
+      background: var(--green);
+      color: #000;
+      border-color: var(--green);
+      font-weight: 700;
+    }
+
     /* ── LOADING ───────────────────────────────────── */
     .loading-text { color: var(--muted); padding: 30px 0; text-align: center; }
   </style>
@@ -544,7 +569,16 @@
           <div class="form-row">
             <div class="form-group" id="feeGroup">
               <label>Entry Fee (₹)</label>
-              <input type="number" id="tournamentFee" placeholder="e.g., 50">
+              <input type="number" id="tournamentFee" placeholder="e.g., 20, 30, 40">
+              <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;" id="entryFeePresets">
+                <span style="font-size:11px; color:var(--muted); align-self:center; margin-right:2px;">Quick:</span>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(20)">₹20</button>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(30)">₹30</button>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(40)">₹40</button>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(50)">₹50</button>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(60)">₹60</button>
+                <button type="button" class="preset-fee-btn" onclick="window.selectEntryFeePreset(100)">₹100</button>
+              </div>
             </div>
             <div class="form-group">
               <label>Mode</label>
@@ -555,20 +589,56 @@
               </select>
             </div>
           </div>
+          <div class="form-row">
+            <div class="form-group" id="slotsGroup">
+              <label>Max Teams / Total Slots <span style="color:#888;font-size:11px;">(default 12)</span></label>
+              <input type="number" id="tournamentTotalSlots" value="12" min="2" max="64" placeholder="e.g., 12">
+            </div>
+            <div class="form-group" id="adminCutGroup">
+              <label>Admin Pool Cut (%) <span style="color:#888;font-size:11px;">(20% - 30%)</span></label>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <input type="range" id="adminCutSlider" min="20" max="30" value="25" step="1" style="flex:1; accent-color:var(--green); cursor:pointer;">
+                <span id="adminCutDisplay" style="color:var(--green); font-weight:700; min-width:38px; text-align:right;">25%</span>
+              </div>
+            </div>
+          </div>
           <div class="form-group" id="durationGroup">
             <label>Duration (minutes)</label>
             <input type="number" id="tournamentDuration" value="60">
           </div>
-          <div class="form-group" id="slotsGroup">
-            <label>Max Teams / Total Slots <span style="color:#888;font-size:11px;">(default 12)</span></label>
-            <input type="number" id="tournamentTotalSlots" value="12" min="2" max="64" placeholder="e.g., 12">
-          </div>
           <div class="form-group" id="prizeGroup">
-            <label>Prize Pool (1st / 2nd / 3rd)</label>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <label style="margin:0;">Prize Pool (1st / 2nd / 3rd)</label>
+              <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--green); cursor:pointer; user-select:none; margin:0;">
+                <input type="checkbox" id="autoCalculatePrizesToggle" checked style="accent-color:var(--green);">
+                <span>⚡ Auto-fill (100% 3rd Prize Guarantee)</span>
+              </label>
+            </div>
             <div class="form-row">
-              <div class="form-group"><input type="number" id="prizeFirst" placeholder="1st"></div>
-              <div class="form-group"><input type="number" id="prizeSecond" placeholder="2nd"></div>
-              <div class="form-group"><input type="number" id="prizeThird" placeholder="3rd"></div>
+              <div class="form-group">
+                <span style="display:block; font-size:11px; color:var(--gold); margin-bottom:3px; font-weight:700;">🥇 1st (60%)</span>
+                <input type="number" id="prizeFirst" placeholder="1st">
+              </div>
+              <div class="form-group">
+                <span style="display:block; font-size:11px; color:#c0c0c0; margin-bottom:3px; font-weight:700;">🥈 2nd (25%)</span>
+                <input type="number" id="prizeSecond" placeholder="2nd">
+              </div>
+              <div class="form-group">
+                <span style="display:block; font-size:11px; color:#cd7f32; margin-bottom:3px; font-weight:700;">🥉 3rd (Min = Fee)</span>
+                <input type="number" id="prizeThird" placeholder="3rd">
+              </div>
+            </div>
+
+            <!-- Dynamic Prize & Financial Breakdown Live Summary Card -->
+            <div id="prizeDistributionSummaryCard" style="background:var(--bg3); border:1px solid var(--border); border-radius:8px; padding:12px; margin-top:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.08); padding-bottom:8px; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+                <span style="font-size:12px; color:var(--muted);">Total Collection: <b id="summaryTotalCollection" style="color:#fff;">₹0</b></span>
+                <span style="font-size:12px; color:var(--muted);">Admin Pool: <b id="summaryAdminPool" style="color:var(--gold);">₹0</b></span>
+                <span style="font-size:12px; color:var(--muted);">Prize Pool: <b id="summaryPrizePool" style="color:var(--green);">₹0</b></span>
+              </div>
+              <div id="summaryGuaranteeBadge" style="font-size:11px; color:var(--green); line-height:1.4;">
+                <span>✅ Enter an entry fee or select a preset to auto-fill prizes with 100% 3rd place guarantee.</span>
+              </div>
             </div>
           </div>
         </div>

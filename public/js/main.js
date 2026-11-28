@@ -2488,7 +2488,8 @@ window.googleSignIn = async function() {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
         
-        if (isNativeApp) {
+        const inNative = isNativeApp || detectNativeApp();
+        if (inNative) {
             // APK NATIVE FLOW: Call the Android JavascriptInterface.
             // Android's NativeAuth.triggerGoogleSignIn() launches the device's
             // native account picker and returns a token via window.handleNativeGoogleToken().
