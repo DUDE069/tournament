@@ -117,33 +117,64 @@ async function submitUtrVerification(tournamentId, entryFee) {
       return;
     }
 
-    // Direct write to verifications collection for Admin panel review:
-    try {
-      await setDoc(doc(db, 'tournaments', tournamentId, 'verifications', _currentUserId), {
-        userId: _currentUserId,
-        teamId: teamId || _currentUserId,
-        tournamentId: tournamentId,
-        expectedAmount: entryFee || 0,
-        utr: utrInput,
-        paymentStatus: 'pending_verification',
-        status: 'pending',
-        submittedAt: timestamp
-      }, { merge: true });
-    } catch(e) {
-      payError("[PAYMENT] Verifications doc set failed:", e);
-    }
-
-    payLog("[PAYMENT] Updating local Firestore pending status for instant UI updates...");
-    
+    // 1. Update existing registration record(s) without downgrading an approved status
+    //    or creating a split duplicate document in verifications.
     const paymentStatus = "pending_verification";
-
-    const updatePayload = {
+    const paymentUpdateFields = {
       paymentStatus: paymentStatus,
+      utr: utrInput,
       paymentUtr: utrInput,
+      expectedAmount: entryFee || 0,
+      paymentSubmittedAt: timestamp,
       updatedAt: timestamp
     };
 
-    // 1. Update user's personal pendingPayment record (allowed by security rules)
+    let updatedExistingReg = false;
+    try {
+      const verifRef = doc(db, 'tournaments', tournamentId, 'verifications', _currentUserId);
+      const upcomingRef = doc(db, 'tournaments', tournamentId, 'upcomingRegistrations', _currentUserId);
+      const [vSnap, uSnap] = await Promise.all([
+        getDoc(verifRef).catch(() => null),
+        getDoc(upcomingRef).catch(() => null)
+      ]);
+
+      if (vSnap && vSnap.exists()) {
+        await updateDoc(verifRef, paymentUpdateFields);
+        updatedExistingReg = true;
+      }
+
+      if (uSnap && uSnap.exists()) {
+        await updateDoc(upcomingRef, paymentUpdateFields);
+        await setDoc(doc(db, 'users', _currentUserId, 'upcomingRegistrations', tournamentId), {
+          paymentStatus: paymentStatus,
+          paymentUtr: utrInput,
+          utr: utrInput,
+          updatedAt: timestamp
+        }, { merge: true });
+        updatedExistingReg = true;
+      }
+
+      if (!updatedExistingReg) {
+        await setDoc(verifRef, {
+          userId: _currentUserId,
+          teamId: teamId || _currentUserId,
+          tournamentId: tournamentId,
+          expectedAmount: entryFee || 0,
+          utr: utrInput,
+          paymentUtr: utrInput,
+          paymentStatus: paymentStatus,
+          status: 'pending',
+          submittedAt: timestamp,
+          paymentSubmittedAt: timestamp
+        }, { merge: true });
+      }
+    } catch(e) {
+      payError("[PAYMENT] Registration UTR update failed:", e);
+    }
+
+    payLog("[PAYMENT] Updating local Firestore pending status for instant UI updates...");
+
+    // 2. Update user's personal pendingPayment record (allowed by security rules)
     try {
       await setDoc(doc(db, 'users', _currentUserId, 'pendingPayment', tournamentId), {
         paymentStatus: paymentStatus,
@@ -155,11 +186,15 @@ async function submitUtrVerification(tournamentId, entryFee) {
       payError("[PAYMENT] Local pendingPayment set failed:", e);
     }
 
-    // 2. If upcoming, update upcomingRegistrations document
-    if (_isUpcomingTournament) {
+    // 2b. Ensure user's personal upcomingRegistrations mirror is updated if applicable
+    if (_isUpcomingTournament && !updatedExistingReg) {
        try {
-         await updateDoc(doc(db, 'tournaments', tournamentId, 'upcomingRegistrations', _currentUserId), updatePayload);
-         await updateDoc(doc(db, 'users', _currentUserId, 'upcomingRegistrations', tournamentId), updatePayload);
+         await setDoc(doc(db, 'users', _currentUserId, 'upcomingRegistrations', tournamentId), {
+           paymentStatus: paymentStatus,
+           paymentUtr: utrInput,
+           utr: utrInput,
+           updatedAt: timestamp
+         }, { merge: true });
        } catch(e) {}
     }
 
@@ -254,9 +289,11 @@ async function submitUtrVerification(tournamentId, entryFee) {
     .then(async (response) => {
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
-        payError("[PAYMENT] Backend verification error response:", errData.message || response.statusText);
         if (response.status === 409) {
-          showToast("❌ Duplicate UTR detected! Please verify your payment details.", "error");
+          // Client already atomically locked submitted_utrs/{utrInput} above; legacy backend returns 409 seeing that lock.
+          payLog("[PAYMENT] Backend returned 409 for already client-locked UTR:", errData.message);
+        } else {
+          payError("[PAYMENT] Backend verification error response:", errData.message || response.statusText);
         }
       } else {
         payLog("[PAYMENT] Backend verification request received and locked successfully.");

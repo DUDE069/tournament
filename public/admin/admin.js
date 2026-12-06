@@ -463,30 +463,71 @@ function loadTransactions() {
     container.innerHTML = '<p class="loading-text">Loading transactions...</p>';
 
     // Query both verifications (Ongoing) and upcomingRegistrations (Upcoming)
-    const qVerif = query(collectionGroup(db, "verifications"), orderBy("submittedAt", "desc"));
-    const qUpcoming = query(collectionGroup(db, "upcomingRegistrations"), orderBy("submittedAt", "desc"));
+    // Omit orderBy on server so docs with only registeredAt/paymentSubmittedAt are never excluded.
+    const qVerif = query(collectionGroup(db, "verifications"));
+    const qUpcoming = query(collectionGroup(db, "upcomingRegistrations"));
 
     window._transactionsData = { verif: [], upcoming: [] };
 
+    const getTxMillis = (t) =>
+        t.paymentSubmittedAt?.toMillis?.() ||
+        t.submittedAt?.toMillis?.() ||
+        t.updatedAt?.toMillis?.() ||
+        t.registeredAt?.toMillis?.() ||
+        0;
+
+    const isPendingTx = (t) => {
+        const hasUtr = Boolean(t.utr || t.paymentUtr);
+        if (!hasUtr) return false;
+        const ps = t.paymentStatus;
+        if (ps === "verified" || ps === "paid" || ps === "Payment Verified" || ps === "payment_rejected") {
+            return false;
+        }
+        return ps === "submitted" || ps === "pending_verification" || t.status === "pending";
+    };
+
     const updateAllTransactions = () => {
-        _allTransactions = [...window._transactionsData.verif, ...window._transactionsData.upcoming]
-            .sort((a, b) => (b.submittedAt?.toMillis?.() || 0) - (a.submittedAt?.toMillis?.() || 0));
+        const mergedMap = new Map();
+        // Seed with upcoming first, then overlay verifications so any richer/newer fields merge cleanly
+        [...window._transactionsData.upcoming, ...window._transactionsData.verif].forEach(item => {
+            const key = `${item.tournamentId}::${item.id}`;
+            if (!mergedMap.has(key)) {
+                mergedMap.set(key, item);
+            } else {
+                const prev = mergedMap.get(key);
+                mergedMap.set(key, {
+                    ...prev,
+                    ...item,
+                    teamName: item.teamName || prev.teamName,
+                    leaderEmail: item.leaderEmail || prev.leaderEmail,
+                    phone: item.phone || prev.phone,
+                    backupEmail: item.backupEmail || prev.backupEmail,
+                    playersData: (item.playersData && item.playersData.length) ? item.playersData : prev.playersData,
+                    nickPlayer1: item.nickPlayer1 || prev.nickPlayer1,
+                    utr: item.utr || prev.utr,
+                    paymentUtr: item.paymentUtr || prev.paymentUtr,
+                    expectedAmount: item.expectedAmount || prev.expectedAmount,
+                    userId: item.userId || prev.userId || item.id
+                });
+            }
+        });
+        _allTransactions = Array.from(mergedMap.values()).sort((a, b) => getTxMillis(b) - getTxMillis(a));
         filterTransactions();
     };
 
     _listeners.transactionsVerif = onSnapshot(qVerif, (snap) => {
         window._transactionsData.verif = snap.docs
-            .map(doc => ({ id: doc.id, ...doc.data(), tournamentId: doc.ref.parent.parent.id, _collection: "verifications" }))
-            .filter(t => t.utr || t.paymentUtr)
-            .filter(t => t.paymentStatus === "submitted" || t.status === "pending");
+            .filter(d => d.ref.parent.parent?.parent?.id === "tournaments")
+            .map(d => ({ id: d.id, ...d.data(), tournamentId: d.ref.parent.parent.id, _collection: "verifications" }))
+            .filter(isPendingTx);
         updateAllTransactions();
     }, (err) => console.error("Verifications load error:", err));
 
     _listeners.transactionsUpcoming = onSnapshot(qUpcoming, (snap) => {
         window._transactionsData.upcoming = snap.docs
-            .map(doc => ({ id: doc.id, ...doc.data(), tournamentId: doc.ref.parent.parent.id, _collection: "upcomingRegistrations" }))
-            .filter(t => t.utr || t.paymentUtr)
-            .filter(t => t.paymentStatus === "submitted");
+            .filter(d => d.ref.parent.parent?.parent?.id === "tournaments")
+            .map(d => ({ id: d.id, ...d.data(), tournamentId: d.ref.parent.parent.id, _collection: "upcomingRegistrations" }))
+            .filter(isPendingTx);
         updateAllTransactions();
     }, (err) => console.error("Upcoming load error:", err));
 
@@ -565,10 +606,12 @@ window.filterTransactions = function () {
 
         html += txs.map(t => {
             // Extra info from the new backend merge
-            const leaderName = t.teamName ? `${t.teamName} (Leader: ${t.nickPlayer1 || 'Unknown'})` : 'Unknown';
+            const leaderNick = t.playersData?.[0]?.nickname || t.nickPlayer1 || 'Unknown';
+            const leaderName = t.teamName ? `${t.teamName} (Leader: ${leaderNick})` : 'Unknown';
             const phone = t.phone ? `Phone: ${t.phone}` : '';
             const backupEmail = t.backupEmail ? `Backup Email: ${t.backupEmail}` : '';
             const transactionUtr = t.utr || t.paymentUtr;
+            const resolvedUserId = t.userId || t.id;
 
             return `
         <div style="background:#1a1a1a; padding:15px; border-radius:8px; border:1px solid #444; margin-bottom:10px;">
@@ -583,9 +626,9 @@ window.filterTransactions = function () {
               ${t.screenshotUrl ? `<a href="${t.screenshotUrl}" target="_blank" style="color:#3b82f6; display:inline-block; margin-top:5px;">View Screenshot</a>` : ''}
             </div>
             <div style="display: flex; flex-direction: column; gap: 8px; min-width: 200px;">
-              <button onclick="approveTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${t.userId}', '${transactionUtr}', ${t.expectedAmount || 0}, '${t._collection}')" style="background:#00ff88; color:#000; padding:10px 15px; border:none; border-radius:4px; cursor:pointer; font-weight:bold; width:100%;">✅ Approve Payment</button>
-              <button onclick="rejectPaymentTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${t.userId}', '${t._collection}')" style="background:#ff4444; color:#fff; padding:10px 15px; border:none; border-radius:4px; cursor:pointer; font-weight:bold; width:100%;">❌ Reject (Invalid UTR)</button>
-              <button onclick="walletRefundTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${t.userId}', ${t.expectedAmount || 0}, '${t._collection}')" style="background:transparent; color:#888; border:1px solid #444; padding:8px 15px; border-radius:4px; cursor:pointer; font-size: 12px; width:100%;">Refund to Wallet (Waitlist)</button>
+              <button onclick="approveTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${resolvedUserId}', '${transactionUtr}', ${t.expectedAmount || 0}, '${t._collection}')" style="background:#00ff88; color:#000; padding:10px 15px; border:none; border-radius:4px; cursor:pointer; font-weight:bold; width:100%;">✅ Approve Payment</button>
+              <button onclick="rejectPaymentTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${resolvedUserId}', '${t._collection}')" style="background:#ff4444; color:#fff; padding:10px 15px; border:none; border-radius:4px; cursor:pointer; font-weight:bold; width:100%;">❌ Reject (Invalid UTR)</button>
+              <button onclick="walletRefundTransaction('${t.tournamentId}', '${t.id}', '${t.teamId}', '${resolvedUserId}', ${t.expectedAmount || 0}, '${t._collection}')" style="background:transparent; color:#888; border:1px solid #444; padding:8px 15px; border-radius:4px; cursor:pointer; font-size: 12px; width:100%;">Refund to Wallet (Waitlist)</button>
             </div>
           </div>
         </div>
@@ -848,6 +891,130 @@ window.resolveWithdrawal = async function (docId, userId, amount) {
 //  4. ONGOING APPLICATIONS
 //  BUG FIX: query now excludes archived:true documents
 // ============================================================================
+// ============================================================================
+//  UNIFIED TOURNAMENT APPLICATION HELPERS (Verifications + Registrations)
+// ============================================================================
+function getDocTimeMs(d) {
+    return (
+        d.submittedAt?.toMillis?.() ||
+        d.registeredAt?.toMillis?.() ||
+        d.updatedAt?.toMillis?.() ||
+        d.processedAt?.toMillis?.() ||
+        0
+    );
+}
+
+function extractTournamentCollectionDocs(snapshot, sourceCollection, stage) {
+    if (!snapshot) return [];
+    const items = [];
+    snapshot.forEach(docSnap => {
+        if (docSnap.ref.parent.parent?.parent?.id !== "tournaments") return;
+        const data = docSnap.data();
+        if (data.archived === true) return;
+        items.push({
+            id: docSnap.id,
+            tournamentId: docSnap.ref.parent.parent.id,
+            ...data,
+            _sourceCollection: sourceCollection,
+            _stage: stage
+        });
+    });
+    return items.sort((a, b) => getDocTimeMs(b) - getDocTimeMs(a));
+}
+
+function mergeApplicationsForTournament(verifList, upcomingList, tournamentId) {
+    const merged = new Map();
+    const uFiltered = upcomingList.filter(d => d.tournamentId === tournamentId);
+    const vFiltered = verifList.filter(d => d.tournamentId === tournamentId);
+
+    // Seed with upcoming registrations first, then merge any ongoing verifications for the same user
+    uFiltered.forEach(d => {
+        merged.set(d.id, { ...d, _stages: ["upcoming"] });
+    });
+
+    vFiltered.forEach(d => {
+        if (!merged.has(d.id)) {
+            merged.set(d.id, { ...d, _stages: ["ongoing"] });
+            return;
+        }
+        const prev = merged.get(d.id);
+        const isPrevApproved = prev.status === "approved" || prev.status === "accepted";
+        const isCurrApproved = d.status === "approved" || d.status === "accepted";
+        const hasCurrDetails = Boolean(d.teamName || d.playersData?.length);
+        let resolvedStatus = d.status || prev.status;
+        if (d.status === "rejected" || prev.status === "rejected") {
+            resolvedStatus = getDocTimeMs(d) >= getDocTimeMs(prev) ? d.status : prev.status;
+        } else if (isCurrApproved || isPrevApproved) {
+            resolvedStatus = "approved";
+        }
+
+        merged.set(d.id, {
+            ...prev,
+            ...d,
+            teamName: d.teamName || prev.teamName,
+            leaderEmail: d.leaderEmail || prev.leaderEmail,
+            phone: d.phone || prev.phone,
+            backupEmail: d.backupEmail || prev.backupEmail,
+            payoutUpiId: d.payoutUpiId || prev.payoutUpiId,
+            uids: (d.uids && d.uids.length) ? d.uids : prev.uids,
+            playersData: (d.playersData && d.playersData.length) ? d.playersData : prev.playersData,
+            eventDate: d.eventDate || prev.eventDate,
+            status: resolvedStatus,
+            _sourceCollection: hasCurrDetails ? "verifications" : prev._sourceCollection,
+            _stage: hasCurrDetails ? "ongoing" : prev._stage,
+            _stages: ["upcoming", "ongoing"]
+        });
+    });
+
+    return Array.from(merged.values()).sort((a, b) => getDocTimeMs(b) - getDocTimeMs(a));
+}
+
+function classifyUnifiedApplications(items) {
+    const pending = [];
+    const accepted = [];
+    const rejected = [];
+
+    items.forEach(d => {
+        const isPaymentSubmitted = ((d.paymentStatus === "submitted" || d.paymentStatus === "pending_verification") && !!(d.utr || d.paymentUtr));
+        if (d.status === "rejected") {
+            rejected.push(d);
+        } else if (d.status === "approved" || d.status === "accepted" || isPaymentSubmitted) {
+            accepted.push(d);
+        } else {
+            pending.push(d);
+        }
+    });
+
+    return { pending, accepted, rejected };
+}
+
+function getTournamentDisplayTitle(tId) {
+    if (window._adminActiveTournaments) {
+        const tDoc = window._adminActiveTournaments.find(doc => doc.id === tId);
+        if (tDoc) return tDoc.data().title || tId;
+    }
+    return tId;
+}
+
+function buildUnifiedTourneyTabsHtml(tourneyIds, activeFilter, setFilterFnName) {
+    let tabsHtml = `<button onclick="${setFilterFnName}('all')" style="padding:6px 12px; background:${activeFilter === 'all' ? '#00ff88' : '#333'}; color:${activeFilter === 'all' ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">All</button>`;
+    tourneyIds.forEach(tId => {
+        const tName = escHtml(getTournamentDisplayTitle(tId));
+        tabsHtml += `<button onclick="${setFilterFnName}('${tId}')" style="padding:6px 12px; background:${activeFilter === tId ? '#00ff88' : '#333'}; color:${activeFilter === tId ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">${tName}</button>`;
+    });
+    return tabsHtml;
+}
+
+window._setVerificationFilter = function (filterId) {
+    window._currentVerificationFilter = filterId;
+    window.renderVerificationList(window._lastVerificationsSnapshot);
+};
+
+window._setUpcomingFilter = function (filterId) {
+    window._currentUpcomingFilter = filterId;
+    window.renderUpcomingList(window._lastUpcomingSnapshot);
+};
+
 function loadVerifications() {
     if (_listeners.verifications) { _listeners.verifications(); _listeners.verifications = null; }
 
@@ -855,16 +1022,10 @@ function loadVerifications() {
     if (!container) return;
     container.innerHTML = '<p class="loading-text">Loading applications…</p>';
 
-    // Query all statuses but EXCLUDE archived docs
-    // NOTE: This requires a Firestore composite index on (submittedAt DESC) with
-    // a collection group query.  If "archived" filter causes index errors, the
-    // catch below falls back to client-side filtering.
-    const q = query(
-        collectionGroup(db, "verifications"),
-        orderBy("submittedAt", "desc")
-    );
+    const qVerif = query(collectionGroup(db, "verifications"));
+    const qUpcoming = query(collectionGroup(db, "upcomingRegistrations"));
 
-    _listeners.verifications = onSnapshot(q, (snapshot) => {
+    const unsubVerif = onSnapshot(qVerif, (snapshot) => {
         snapshot.docChanges().forEach(c => {
             if (c.type === "added" && c.doc.data().status === "pending") playAdminAlert(c.doc.id);
         });
@@ -873,54 +1034,46 @@ function loadVerifications() {
     }, err => {
         container.innerHTML = `<p style="color:var(--red);padding:20px;">Error: Permission Denied or Invalid Data</p>`;
     });
+
+    const unsubUpcoming = onSnapshot(qUpcoming, (snapshot) => {
+        window._lastUpcomingSnapshot = snapshot;
+        if (window._lastVerificationsSnapshot) {
+            window.renderVerificationList(window._lastVerificationsSnapshot);
+        }
+    }, () => {});
+
+    _listeners.verifications = () => {
+        unsubVerif();
+        unsubUpcoming();
+    };
 }
 
 window.renderVerificationList = function (snapshot) {
     const container = document.getElementById("verificationList");
     if (!container) return;
 
-    const pending = [];
-    const accepted = [];
-    const rejected = [];
-    const tourneyIds = new Set();
-
     if (window._currentVerificationFilter === undefined) {
         window._currentVerificationFilter = 'all';
     }
 
-    snapshot.forEach(vDoc => {
-        const d = { id: vDoc.id, tournamentId: vDoc.ref.parent.parent.id, ...vDoc.data() };
-        if (d.archived === true) return; // CLIENT-SIDE: skip archived docs
+    const verifDocs = extractTournamentCollectionDocs(snapshot || window._lastVerificationsSnapshot, "verifications", "ongoing");
+    const upcomingDocs = extractTournamentCollectionDocs(window._lastUpcomingSnapshot, "upcomingRegistrations", "upcoming");
 
-        tourneyIds.add(d.tournamentId);
-
-        if (window._currentVerificationFilter !== 'all' && d.tournamentId !== window._currentVerificationFilter) return;
-
-        const isPaymentSubmitted = (d.paymentStatus === "submitted" && !!d.utr);
-
-        if (d.status === "rejected") {
-            rejected.push(d);
-        } else if (d.status === "approved" || isPaymentSubmitted) {
-            accepted.push(d);
-        } else if (d.status === "pending") {
-            pending.push(d);
-        }
-    });
+    const tourneyIds = new Set();
+    verifDocs.forEach(d => tourneyIds.add(d.tournamentId));
+    upcomingDocs.forEach(d => tourneyIds.add(d.tournamentId));
 
     const tabsContainer = document.getElementById("ongoingApplicationsTourneyTabs");
     if (tabsContainer) {
-        let tabsHtml = `<button onclick="window._currentVerificationFilter='all'; window.renderVerificationList(window._lastVerificationsSnapshot)" style="padding:6px 12px; background:${window._currentVerificationFilter === 'all' ? '#00ff88' : '#333'}; color:${window._currentVerificationFilter === 'all' ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">All</button>`;
-
-        tourneyIds.forEach(tId => {
-            let tName = tId;
-            if (window._adminActiveTournaments) {
-                const tDoc = window._adminActiveTournaments.find(doc => doc.id === tId);
-                if (tDoc) tName = tDoc.data().title || tId;
-            }
-            tabsHtml += `<button onclick="window._currentVerificationFilter='${tId}'; window.renderVerificationList(window._lastVerificationsSnapshot)" style="padding:6px 12px; background:${window._currentVerificationFilter === tId ? '#00ff88' : '#333'}; color:${window._currentVerificationFilter === tId ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">${tName}</button>`;
-        });
-        tabsContainer.innerHTML = tabsHtml;
+        tabsContainer.innerHTML = buildUnifiedTourneyTabsHtml(tourneyIds, window._currentVerificationFilter, "window._setVerificationFilter");
     }
+
+    // Default 'All' shows ongoing applications only; selecting a specific tournament unifies ALL applications (Upcoming + Ongoing) for that tournament.
+    const activeItems = window._currentVerificationFilter === 'all'
+        ? verifDocs
+        : mergeApplicationsForTournament(verifDocs, upcomingDocs, window._currentVerificationFilter);
+
+    const { pending, accepted, rejected } = classifyApplications(activeItems);
 
     if (!pending.length && !accepted.length && !rejected.length) {
         container.innerHTML = `<div class="empty-state"><span class="emoji">✅</span>No applications yet.</div>`;
@@ -928,7 +1081,7 @@ window.renderVerificationList = function (snapshot) {
     }
 
     let html = "";
-    html += partition("new", `🆕 New Applications (${pending.length})`);
+    html += partition("new", `🆕 Needs Review (${pending.length})`);
     html += pending.length ? pending.map(d => applicationCard(d, "new")).join("") : noItems();
     html += partition("accepted", `✅ Accepted (${accepted.length})`);
     html += accepted.length ? accepted.map(d => applicationCard(d, "accepted")).join("") : noItems();
@@ -936,7 +1089,7 @@ window.renderVerificationList = function (snapshot) {
     html += rejected.length ? rejected.map(d => applicationCard(d, "rejected")).join("") : noItems();
 
     container.innerHTML = html;
-}
+};
 
 function partition(type, label) {
     return `
@@ -963,6 +1116,12 @@ function applicationCard(d, type) {
         ? `<span style="background:var(--orange, #ff9800); color:#000; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:bold; margin-left:8px;">⚠️ Resubmitted</span>`
         : (type === "new" ? `<span style="background:var(--blue, #4a90e2); color:#fff; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:bold; margin-left:8px;">🆕 New</span>` : "");
 
+    const stage = d._stage || "ongoing";
+    const sourceCol = d._sourceCollection || "verifications";
+    const stageTag = stage === "upcoming"
+        ? `<span style="background:rgba(59,130,246,0.18); color:#60a5fa; border:1px solid rgba(59,130,246,0.4); padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:6px;">Upcoming Reg</span>`
+        : `<span style="background:rgba(0,255,136,0.12); color:#00ff88; border:1px solid rgba(0,255,136,0.3); padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:6px;">Ongoing</span>`;
+
     let actions = "";
     if (type === "new") {
 
@@ -983,30 +1142,37 @@ function applicationCard(d, type) {
         actions = `
       <div style="display:flex; flex-direction:column; gap:8px; width:100%; margin-top:10px;">
         <button class="btn-view" style="width:100%; padding:10px; font-size:14px; box-sizing:border-box;" 
-          onclick="openAdminReviewModal('${d.tournamentId}', '${d.id}', '${encodeURIComponent(JSON.stringify(appData))}', 'ongoing')">
+          onclick="openAdminReviewModal('${d.tournamentId}', '${d.id}', '${encodeURIComponent(JSON.stringify(appData))}', '${stage}')">
           🔍 Review Application
         </button>
       </div>
     `;
     } else if (type === "accepted") {
+        const removeAction = sourceCol === "upcomingRegistrations"
+            ? `removeUpcoming('${d.tournamentId}','${d.id}','${d.id}')`
+            : `removeApplication('${d.tournamentId}','${d.id}')`;
         actions = `
       <button class="btn-status" onclick="viewStatusModal('${d.tournamentId}','${d.id}')">📊 Status</button>
-      <button class="btn-remove" data-tid="${d.tournamentId}" data-uid="${d.id}" onclick="removeApplication('${d.tournamentId}','${d.id}')">Remove</button>`;
+      <button class="btn-remove" data-tid="${d.tournamentId}" data-uid="${d.id}" onclick="${removeAction}">Remove</button>`;
     } else {
+        const removeAction = sourceCol === "upcomingRegistrations"
+            ? `removeUpcoming('${d.tournamentId}','${d.id}','${d.id}')`
+            : `removeApplication('${d.tournamentId}','${d.id}')`;
         actions = `
-      <button class="btn-view"   onclick="viewRejectedDetails('${d.tournamentId}','${d.id}')">Review</button>
-      <button class="btn-remove" data-tid="${d.tournamentId}" data-uid="${d.id}" onclick="removeApplication('${d.tournamentId}','${d.id}')">Remove</button>`;
+      <button class="btn-view"   onclick="viewRejectedDetails('${d.tournamentId}','${d.id}','${sourceCol}')">Review</button>
+      <button class="btn-remove" data-tid="${d.tournamentId}" data-uid="${d.id}" onclick="${removeAction}">Remove</button>`;
     }
 
+    const rejText = d.rejectionNote || d.rejectionReason;
     return `
     <div class="app-card ${type}" id="appcard-${d.id}" style="${isResubmitted ? 'border-left: 4px solid #ff9800;' : ''}">
       <div class="app-card-info">
         <div style="font-size:11px; color:var(--muted); margin-bottom:4px; font-family:monospace; text-transform:uppercase; letter-spacing:1px;">
-            🏆 TOURN ID: <span style="color:var(--blue); font-weight:bold;">${d.tournamentId}</span>
+            🏆 ${escHtml(getTournamentDisplayTitle(d.tournamentId))} <span style="color:var(--blue); font-weight:bold;">(${d.tournamentId})</span> ${stageTag}
         </div>
         <strong style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">${escHtml(d.teamName ?? "—")} ${badgeHtml}</strong>
         <small>Leader: ${escHtml(d.leaderEmail ?? "—")}</small>
-        ${d.rejectionNote ? `<small style="color:var(--red);">Reason: ${escHtml(d.rejectionNote)}</small>` : ""}
+        ${rejText ? `<small style="color:var(--red);">Reason: ${escHtml(rejText)}</small>` : ""}
       </div>
       <div class="app-card-actions">
         <span class="status-pill ${pillClass}">${pillLabel}</span>
@@ -1685,9 +1851,13 @@ async function processDecision(tournamentId, userId, status) {
 // ============================================================================
 //  11. REJECTED DETAILS (read-only)
 // ============================================================================
-window.viewRejectedDetails = async function (tournamentId, userId) {
+window.viewRejectedDetails = async function (tournamentId, userId, sourceCollection = "verifications") {
     try {
-        const docSnap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", userId));
+        let docSnap = await getDoc(doc(db, "tournaments", tournamentId, sourceCollection, userId));
+        if (!docSnap.exists()) {
+            const altCol = sourceCollection === "verifications" ? "upcomingRegistrations" : "verifications";
+            docSnap = await getDoc(doc(db, "tournaments", tournamentId, altCol, userId));
+        }
         if (!docSnap.exists()) { showToast("Application not found.", "error"); return; }
 
         const v = docSnap.data();
@@ -1743,12 +1913,10 @@ function loadUpcomingRegistrations() {
     if (!container) return;
     container.innerHTML = '<p class="loading-text">Loading...</p>';
 
-    const q = query(
-        collectionGroup(db, "upcomingRegistrations"),
-        orderBy("registeredAt", "desc")
-    );
+    const qUpcoming = query(collectionGroup(db, "upcomingRegistrations"));
+    const qVerif = query(collectionGroup(db, "verifications"));
 
-    _listeners.registrations = onSnapshot(q, (snapshot) => {
+    const unsubUpcoming = onSnapshot(qUpcoming, (snapshot) => {
         snapshot.docChanges().forEach(c => {
             const grandparentColId = c.doc.ref.parent.parent?.parent?.id;
             if (c.type === "added" && c.doc.data().status === "pending" && grandparentColId === "tournaments") {
@@ -1761,47 +1929,45 @@ function loadUpcomingRegistrations() {
     }, err => {
         container.innerHTML = `<p style="color:var(--red);padding:20px;">Error: Permission Denied or Invalid Data</p>`;
     });
+
+    const unsubVerif = onSnapshot(qVerif, (snapshot) => {
+        window._lastVerificationsSnapshot = snapshot;
+        if (window._lastUpcomingSnapshot) {
+            window.renderUpcomingList(window._lastUpcomingSnapshot);
+        }
+    }, () => {});
+
+    _listeners.registrations = () => {
+        unsubUpcoming();
+        unsubVerif();
+    };
 }
 
 window.renderUpcomingList = function (snapshot) {
     const container = document.getElementById("upcomingRegistrationsList");
     if (!container) return;
 
-    const pending = [];
-    const approved = [];
-    const rejected = [];
+    if (window._currentUpcomingFilter === undefined) {
+        window._currentUpcomingFilter = 'all';
+    }
+
+    const upcomingDocs = extractTournamentCollectionDocs(snapshot || window._lastUpcomingSnapshot, "upcomingRegistrations", "upcoming");
+    const verifDocs = extractTournamentCollectionDocs(window._lastVerificationsSnapshot, "verifications", "ongoing");
+
     const tourneyIds = new Set();
-
-    snapshot.forEach(d => {
-        const grandparentColId = d.ref.parent.parent?.parent?.id;
-        if (grandparentColId !== "tournaments") return;
-
-        const data = { id: d.id, tournamentId: d.ref.parent.parent.id, ...d.data() };
-        if (data.archived === true) return;
-
-        tourneyIds.add(data.tournamentId);
-
-        if (window._currentUpcomingFilter !== 'all' && data.tournamentId !== window._currentUpcomingFilter) return;
-
-        if (data.status === "pending") pending.push(data);
-        else if (data.status === "approved") approved.push(data);
-        else if (data.status === "rejected") rejected.push(data);
-    });
+    upcomingDocs.forEach(d => tourneyIds.add(d.tournamentId));
+    verifDocs.forEach(d => tourneyIds.add(d.tournamentId));
 
     const tabsContainer = document.getElementById("upcomingTourneyTabs");
     if (tabsContainer) {
-        let tabsHtml = `<button onclick="window._currentUpcomingFilter='all'; window.renderUpcomingList(window._lastUpcomingSnapshot)" style="padding:6px 12px; background:${window._currentUpcomingFilter === 'all' ? '#00ff88' : '#333'}; color:${window._currentUpcomingFilter === 'all' ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">All</button>`;
-
-        tourneyIds.forEach(tId => {
-            let tName = tId;
-            if (window._adminActiveTournaments) {
-                const tDoc = window._adminActiveTournaments.find(doc => doc.id === tId);
-                if (tDoc) tName = tDoc.data().title || tId;
-            }
-            tabsHtml += `<button onclick="window._currentUpcomingFilter='${tId}'; window.renderUpcomingList(window._lastUpcomingSnapshot)" style="padding:6px 12px; background:${window._currentUpcomingFilter === tId ? '#00ff88' : '#333'}; color:${window._currentUpcomingFilter === tId ? '#000' : '#fff'}; border:none; border-radius:4px; cursor:pointer; white-space:nowrap; font-weight:bold;">${tName}</button>`;
-        });
-        tabsContainer.innerHTML = tabsHtml;
+        tabsContainer.innerHTML = buildUnifiedTourneyTabsHtml(tourneyIds, window._currentUpcomingFilter, "window._setUpcomingFilter");
     }
+
+    const activeItems = window._currentUpcomingFilter === 'all'
+        ? upcomingDocs
+        : mergeApplicationsForTournament(verifDocs, upcomingDocs, window._currentUpcomingFilter);
+
+    const { pending, accepted: approved, rejected } = classifyApplications(activeItems);
 
     if (!pending.length && !approved.length && !rejected.length) {
         container.innerHTML = `<div class="empty-state"><span class="emoji">📋</span>No registrations found for this filter.</div>`;
@@ -1809,15 +1975,15 @@ window.renderUpcomingList = function (snapshot) {
     }
 
     let html = "";
-    html += partition("new", `🆕 New Registrations (${pending.length})`);
+    html += partition("new", `🆕 Needs Review (${pending.length})`);
     html += pending.length ? pending.map(d => upcomingCard(d, "new")).join("") : noItems();
-    html += partition("accepted", `✅ Approved (${approved.length})`);
+    html += partition("accepted", `✅ Accepted (${approved.length})`);
     html += approved.length ? approved.map(d => upcomingCard(d, "accepted")).join("") : noItems();
     html += partition("rejected", `❌ Rejected (${rejected.length})`);
     html += rejected.length ? rejected.map(d => upcomingCard(d, "rejected")).join("") : noItems();
 
     container.innerHTML = html;
-}
+};
 
 function upcomingCard(d, type) {
     const pillClass = type === "new" ? "pill-new" : type === "accepted" ? "pill-accepted" : "pill-rejected";
@@ -1833,6 +1999,15 @@ function upcomingCard(d, type) {
         ? `<span style="background:var(--orange, #ff9800); color:#000; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:bold; margin-left:8px;">⚠️ Resubmitted</span>`
         : (type === "new" ? `<span style="background:var(--blue, #4a90e2); color:#fff; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:bold; margin-left:8px;">🆕 New</span>` : "");
 
+    const stage = d._stage || "upcoming";
+    const sourceCol = d._sourceCollection || "upcomingRegistrations";
+    const stageTag = stage === "ongoing"
+        ? `<span style="background:rgba(0,255,136,0.12); color:#00ff88; border:1px solid rgba(0,255,136,0.3); padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:6px;">Ongoing</span>`
+        : `<span style="background:rgba(59,130,246,0.18); color:#60a5fa; border:1px solid rgba(59,130,246,0.4); padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:6px;">Upcoming Reg</span>`;
+
+    const removeAction = sourceCol === "verifications"
+        ? `removeApplication('${d.tournamentId}','${d.id}')`
+        : `removeUpcoming('${d.tournamentId}','${d.id}','${d.id}')`;
 
     let actions = "";
     if (type === "new") {
@@ -1854,7 +2029,7 @@ function upcomingCard(d, type) {
         actions = `
       <div style="display:flex; flex-direction:column; gap:8px; width:100%; margin-top:10px;">
         <button class="btn-view" style="width:100%; padding:10px; font-size:14px; box-sizing:border-box;" 
-          onclick="openAdminReviewModal('${d.tournamentId}', '${d.id}', '${encodeURIComponent(JSON.stringify(appData))}', 'upcoming')">
+          onclick="openAdminReviewModal('${d.tournamentId}', '${d.id}', '${encodeURIComponent(JSON.stringify(appData))}', '${stage}')">
           🔍 Review Registration
         </button>
       </div>
@@ -1863,22 +2038,23 @@ function upcomingCard(d, type) {
         // ✅ FIX 1: Added the Status button so you can track pre-payments!
         actions = `
       <button class="btn-status" onclick="viewStatusModal('${d.tournamentId}','${d.id}')">📊 Status</button>
-      <button class="btn-remove" onclick="removeUpcoming('${d.tournamentId}','${d.id}','${d.id}')" id="regcard-${d.id}">Remove</button>
+      <button class="btn-remove" onclick="${removeAction}" id="regcard-${d.id}">Remove</button>
     `;
     } else {
-        actions = `<button class="btn-remove" onclick="removeUpcoming('${d.tournamentId}','${d.id}','${d.id}')" id="regcard-${d.id}">Remove</button>`;
+        actions = `<button class="btn-remove" onclick="${removeAction}" id="regcard-${d.id}">Remove</button>`;
     }
 
+    const rejText = d.rejectionReason || d.rejectionNote;
     return `
     <div class="app-card ${type}" id="regcard-${d.id}" style="${isResubmitted ? 'border-left: 4px solid #ff9800;' : ''}">
       <div class="app-card-info">
         <div style="font-size:11px; color:var(--muted); margin-bottom:4px; font-family:monospace; text-transform:uppercase; letter-spacing:1px;">
-            📅 TOURN ID: <span style="color:var(--green); font-weight:bold;">${d.tournamentId}</span>
+            📅 ${escHtml(getTournamentDisplayTitle(d.tournamentId))} <span style="color:var(--green); font-weight:bold;">(${d.tournamentId})</span> ${stageTag}
         </div>
         <strong style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">${escHtml(d.teamName ?? "—")} ${badgeHtml}</strong>
         <small>Leader: ${escHtml(d.leaderEmail ?? "—")}</small>
         <small>📅 Event Date: ${eventDate}</small>
-        ${d.rejectionReason ? `<small style="color:var(--red);">Reason: ${escHtml(d.rejectionReason)}</small>` : ""}
+        ${rejText ? `<small style="color:var(--red);">Reason: ${escHtml(rejText)}</small>` : ""}
       </div>
       <div class="app-card-actions">
         <span class="status-pill ${pillClass}">${pillLabel}</span>

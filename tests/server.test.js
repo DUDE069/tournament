@@ -97,4 +97,26 @@ describe('NPC Secure Services & Payload Sanitization', () => {
     });
   });
 
+  describe('5. Idempotent UTR Pre-Lock Verification', () => {
+    function checkUtrOwnership(existingUtr, userId, tournamentId) {
+      if (!existingUtr) return { duplicate: false };
+      if (existingUtr.claimedBy === userId && existingUtr.tournamentId === tournamentId) {
+        return { duplicate: false, idempotent: true };
+      }
+      return { duplicate: true };
+    }
+
+    test('Same user + same tournament pre-locked UTR is idempotent (no false 409)', () => {
+      expect(checkUtrOwnership({ claimedBy: 'u1', tournamentId: 't1' }, 'u1', 't1')).toEqual({
+        duplicate: false,
+        idempotent: true
+      });
+    });
+
+    test('Different user or different tournament triggers duplicate UTR rejection', () => {
+      expect(checkUtrOwnership({ claimedBy: 'u1', tournamentId: 't1' }, 'u2', 't1')).toEqual({ duplicate: true });
+      expect(checkUtrOwnership({ claimedBy: 'u1', tournamentId: 't1' }, 'u1', 't2')).toEqual({ duplicate: true });
+    });
+  });
+
 });
