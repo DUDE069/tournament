@@ -1701,8 +1701,11 @@ function initRegistrationFormHandler() {
                     registrationStatus = "pending";
                 }
 
+                const applicantAccountName = userProfile?.nickname || userProfile?.displayName || auth.currentUser?.displayName || (userProfile?.email || auth.currentUser?.email || "").split("@")[0] || "";
+
                 const regData = {
                     userId:       userId, // 🔒 EXPLICIT UID INJECTION
+                    applicantName: applicantAccountName,
                     teamId:       userProfile.teamId,
                     teamName:     userProfile.teamName,
                     teamCode:     userProfile.teamCode || "",
@@ -1764,8 +1767,11 @@ function initRegistrationFormHandler() {
                     registrationStatus = "pending";
                 }
 
+                const applicantAccountName = userProfile?.nickname || userProfile?.displayName || auth.currentUser?.displayName || (userProfile?.email || auth.currentUser?.email || "").split("@")[0] || "";
+
                 const verifData = {
                     userId:      userId, // 🔒 EXPLICIT UID INJECTION
+                    applicantName: applicantAccountName,
                     teamId:      userProfile.teamId,
                     teamName:    userProfile.teamName,
                     teamCode:    userProfile.teamCode || "",

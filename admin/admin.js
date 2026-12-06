@@ -454,6 +454,54 @@ window.generateCustomQR = function () {
 };
 
 let _allTransactions = [];
+window._userProfileCache = window._userProfileCache || {};
+window._teamProfileCache = window._teamProfileCache || {};
+
+async function resolveApplicantDisplayName(userId, teamId, fallbackDoc = {}) {
+    if (!userId && fallbackDoc.applicantName) return fallbackDoc.applicantName;
+
+    let profileName = "";
+    if (userId) {
+        if (!window._userProfileCache[userId]) {
+            try {
+                const [uSnap, privSnap] = await Promise.all([
+                    getDoc(doc(db, "users", userId)).catch(() => null),
+                    getDoc(doc(db, "users", userId, "private", "data")).catch(() => null)
+                ]);
+                const uData = uSnap && uSnap.exists() ? uSnap.data() : {};
+                const pData = privSnap && privSnap.exists() ? privSnap.data() : {};
+                window._userProfileCache[userId] = {
+                    ...uData,
+                    email: uData.email || pData.email || ""
+                };
+            } catch (_) {
+                window._userProfileCache[userId] = {};
+            }
+        }
+        const cached = window._userProfileCache[userId];
+        profileName = cached.nickname || cached.displayName || cached.name || (cached.email ? cached.email.split("@")[0] : "");
+    }
+
+    if (profileName) return profileName;
+    if (fallbackDoc.applicantName) return fallbackDoc.applicantName;
+
+    if (teamId) {
+        if (!window._teamProfileCache[teamId]) {
+            try {
+                const tSnap = await getDoc(doc(db, "teams", teamId)).catch(() => null);
+                window._teamProfileCache[teamId] = (tSnap && tSnap.exists()) ? tSnap.data() : {};
+            } catch (_) {
+                window._teamProfileCache[teamId] = {};
+            }
+        }
+        const tCached = window._teamProfileCache[teamId];
+        if (tCached.leaderName) return tCached.leaderName;
+    }
+
+    if (fallbackDoc.leaderName) return fallbackDoc.leaderName;
+    if (fallbackDoc.leaderEmail) return fallbackDoc.leaderEmail.split("@")[0];
+    return userId ? `User ${userId.slice(0, 6)}` : "Applicant";
+}
 
 function loadTransactions() {
     if (_listeners.transactions) { _listeners.transactions(); _listeners.transactions = null; }
@@ -513,6 +561,21 @@ function loadTransactions() {
         });
         _allTransactions = Array.from(mergedMap.values()).sort((a, b) => getTxMillis(b) - getTxMillis(a));
         filterTransactions();
+
+        // Asynchronously resolve applicant account names (from users/{uid}, not form Player 1) and refresh view
+        Promise.all(_allTransactions.map(async (tx) => {
+            const uid = tx.userId || tx.id;
+            const resolved = await resolveApplicantDisplayName(uid, tx.teamId, tx);
+            if (resolved && tx._applicantName !== resolved) {
+                tx._applicantName = resolved;
+                return true;
+            }
+            return false;
+        })).then((changedFlags) => {
+            if (changedFlags.some(Boolean)) {
+                filterTransactions();
+            }
+        }).catch(() => {});
     };
 
     _listeners.transactionsVerif = onSnapshot(qVerif, (snap) => {
@@ -602,23 +665,33 @@ window.filterTransactions = function () {
     let html = '';
     for (const [tId, txs] of Object.entries(grouped)) {
         html += `<div style="margin-bottom: 24px; padding: 16px; background: var(--bg2); border: 1px solid #333; border-radius: 8px;">`;
-        html += `<h3 style="color: var(--blue); margin-top: 0; margin-bottom: 12px; font-size: 16px; border-bottom: 1px solid #333; padding-bottom: 8px;">🏆 Tournament: ${tId}</h3>`;
+        html += `<h3 style="color: var(--blue); margin-top: 0; margin-bottom: 12px; font-size: 16px; border-bottom: 1px solid #333; padding-bottom: 8px;">🏆 ${escHtml(getTournamentDisplayTitle(tId))} <span style="color:#666; font-size:12px;">(${tId})</span></h3>`;
 
         html += txs.map(t => {
-            // Extra info from the new backend merge
-            const leaderNick = t.playersData?.[0]?.nickname || t.nickPlayer1 || 'Unknown';
-            const leaderName = t.teamName ? `${t.teamName} (Leader: ${leaderNick})` : 'Unknown';
+            const resolvedUserId = t.userId || t.id;
+            const cachedUser = resolvedUserId ? window._userProfileCache?.[resolvedUserId] : null;
+            const applicantName = t._applicantName
+                || cachedUser?.nickname
+                || cachedUser?.displayName
+                || cachedUser?.name
+                || t.applicantName
+                || t.leaderName
+                || (cachedUser?.email ? cachedUser.email.split("@")[0] : "")
+                || (t.leaderEmail ? t.leaderEmail.split("@")[0] : "")
+                || "Loading...";
+            const teamInfoText = t.teamName
+                ? `${escHtml(t.teamName)} (Applicant: ${escHtml(applicantName)})`
+                : `Applicant: ${escHtml(applicantName)}`;
             const phone = t.phone ? `Phone: ${t.phone}` : '';
             const backupEmail = t.backupEmail ? `Backup Email: ${t.backupEmail}` : '';
             const transactionUtr = t.utr || t.paymentUtr;
-            const resolvedUserId = t.userId || t.id;
 
             return `
         <div style="background:#1a1a1a; padding:15px; border-radius:8px; border:1px solid #444; margin-bottom:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap: wrap; gap: 10px;">
             <div style="flex: 1; min-width: 250px;">
-              <p style="margin:0 0 5px; color:#fff;"><strong>Team ID:</strong> ${t.teamId}</p>
-              <p style="margin:0 0 5px; color:#ccc;"><strong>Team Info:</strong> ${leaderName}</p>
+              <p style="margin:0 0 5px; color:#fff;"><strong>Team ID:</strong> ${escHtml(t.teamId || '—')}</p>
+              <p style="margin:0 0 5px; color:#ccc;"><strong>Team Info:</strong> ${teamInfoText}</p>
               ${phone ? `<p style="margin:0 0 5px; color:#ccc;"><strong>${phone}</strong></p>` : ''}
               ${backupEmail ? `<p style="margin:0 0 5px; color:#ccc;"><strong>${backupEmail}</strong></p>` : ''}
               <p style="margin:10px 0 5px; color:#00ff88; font-size:18px;"><strong>UTR:</strong> <span style="letter-spacing:1px;">${transactionUtr}</span></p>
@@ -3103,20 +3176,34 @@ window.executeGlobalSearch = async function () {
     if (!queryStr) return;
 
     try {
-        // 1. Try to search by Team Code (Checks global teams collection)
-        const teamsQuery = query(collection(db, "teams"), where("code", "==", queryStr.toUpperCase()));
-        const teamSnap = await getDocs(teamsQuery);
-        if (!teamSnap.empty) {
-            const teamDoc = teamSnap.docs[0];
-            const t = teamDoc.data();
-            alert(`👥 TEAM FOUND!\n\n` +
-                `• Team Name: ${t.teamName || "—"}\n` +
-                `• Team Code: ${t.code || "—"}\n` +
-                `• Team ID: ${teamDoc.id}\n` +
-                `• Leader Name: ${t.leaderName || "—"}\n` +
-                `• Leader ID: ${t.leaderId || "—"}\n` +
-                `• Roster Size: ${t.members?.length || 0} / ${t.maxMembers || 5}\n` +
-                `• Member UIDs: ${t.members ? t.members.join(", ") : "None"}`);
+        // 1a. Try exact Team Document ID (e.g., team_qcl1rztuo)
+        const directTeamSnap = await getDoc(doc(db, "teams", queryStr));
+        if (directTeamSnap.exists()) {
+            await openTeamDetailsModal(directTeamSnap.id);
+            return;
+        }
+
+        // 1b. Try Team Code (e.g., NPC123456)
+        const teamsByCodeSnap = await getDocs(query(collection(db, "teams"), where("code", "==", queryStr.toUpperCase())));
+        if (!teamsByCodeSnap.empty) {
+            await openTeamDetailsModal(teamsByCodeSnap.docs[0].id);
+            return;
+        }
+
+        // 1c. Try Team Name (exact match)
+        const teamsByNameSnap = await getDocs(query(collection(db, "teams"), where("teamName", "==", queryStr)));
+        if (!teamsByNameSnap.empty) {
+            await openTeamDetailsModal(teamsByNameSnap.docs[0].id);
+            return;
+        }
+
+        // 1d. Try Team ID inside tournament registrations (covers disbanded/broker teams or APK registrations)
+        const [regVerifByTeam, regUpcomingByTeam] = await Promise.all([
+            getDocs(query(collectionGroup(db, "verifications"), where("teamId", "==", queryStr))).catch(() => null),
+            getDocs(query(collectionGroup(db, "upcomingRegistrations"), where("teamId", "==", queryStr))).catch(() => null)
+        ]);
+        if ((regVerifByTeam && !regVerifByTeam.empty) || (regUpcomingByTeam && !regUpcomingByTeam.empty)) {
+            await openTeamDetailsModal(queryStr);
             return;
         }
 
@@ -3141,11 +3228,6 @@ window.executeGlobalSearch = async function () {
                 createdDate = d.toLocaleString();
             }
 
-            let transitionInfo = "None";
-            if (t.transitionTime) {
-                transitionInfo = new Date(t.transitionTime).toLocaleString();
-            }
-
             alert(`🏆 TOURNAMENT FOUND!\n\n` +
                 `• Tournament ID: ${tSnap.id}\n` +
                 `• Title: ${t.title || "—"}\n` +
@@ -3159,46 +3241,70 @@ window.executeGlobalSearch = async function () {
             return;
         }
 
-        // 3. Try to search by exact Player Unique ID (UID)
+        // 3. Try to search by exact User Auth UID
         const uSnap = await getDoc(doc(db, "users", queryStr));
         if (uSnap.exists()) {
             const u = uSnap.data();
+            let userEmail = u.email || "";
+            if (!userEmail) {
+                try {
+                    const pSnap = await getDoc(doc(db, "users", queryStr, "private", "data"));
+                    if (pSnap.exists()) userEmail = pSnap.data().email || "";
+                } catch (_) {}
+            }
+            if (u.teamId) {
+                await openTeamDetailsModal(u.teamId);
+                return;
+            }
             alert(`👤 PLAYER FOUND BY UID!\n\n` +
                 `• User UID: ${uSnap.id}\n` +
-                `• In-Game Nickname: ${u.nickname || "Unnamed User"}\n` +
-                `• Registered Email: ${u.email || "—"}\n` +
+                `• Account Nickname: ${u.nickname || "Unnamed User"}\n` +
+                `• Registered Email: ${userEmail || "—"}\n` +
                 `• System Role: ${u.role || "viewer"}\n` +
                 `• Is Admin Account: ${u.isAdmin === true ? "YES 🛡️" : "No"}\n` +
-                `• Assigned Team: ${u.teamName || "No Assigned Team (Solo)"}\n` +
-                `• Assigned Team Code: ${u.teamCode || "N/A"}\n` +
-                `• Assigned Team ID: ${u.teamId || "N/A"}\n` +
-                `• Player Age: ${u.age || "—"}`);
+                `• Assigned Team: ${u.teamName || "No Assigned Team (Solo)"}`);
             return;
         }
 
-        // 4. Try to search by Player Nickname (Fallback case)
-        const nicknameQuery = query(collection(db, "users"), where("nickname", "==", queryStr));
-        const nickSnap = await getDocs(nicknameQuery);
-        if (!nickSnap.empty) {
-            const userDoc = nickSnap.docs[0];
-            const u = userDoc.data();
-            alert(`👤 PLAYER FOUND BY NICKNAME!\n\n` +
-                `• User UID: ${userDoc.id}\n` +
-                `• In-Game Nickname: ${u.nickname || "—"}\n` +
-                `• Registered Email: ${u.email || "—"}\n` +
+        // 4. Try to search by Player Nickname or Free Fire UID
+        const [nickSnap, ffSnap] = await Promise.all([
+            getDocs(query(collection(db, "users"), where("nickname", "==", queryStr))),
+            getDocs(query(collection(db, "users"), where("freeFireUid", "==", queryStr)))
+        ]);
+        const matchedUserDoc = !nickSnap.empty ? nickSnap.docs[0] : (!ffSnap.empty ? ffSnap.docs[0] : null);
+        if (matchedUserDoc) {
+            const u = matchedUserDoc.data();
+            if (u.teamId) {
+                await openTeamDetailsModal(u.teamId);
+                return;
+            }
+            alert(`👤 PLAYER FOUND!\n\n` +
+                `• User UID: ${matchedUserDoc.id}\n` +
+                `• Account Nickname: ${u.nickname || "—"}\n` +
+                `• Free Fire UID: ${u.freeFireUid || "—"}\n` +
                 `• System Role: ${u.role || "viewer"}\n` +
-                `• Assigned Team: ${u.teamName || "No Assigned Team (Solo)"}\n` +
-                `• Assigned Team Code: ${u.teamCode || "N/A"}\n` +
-                `• Player Age: ${u.age || "—"}`);
+                `• Assigned Team: ${u.teamName || "No Assigned Team (Solo)"}`);
             return;
+        }
+
+        // 5. Try searching by 12-digit UTR
+        if (/^[0-9]{12}$/.test(queryStr)) {
+            const utrSnap = await getDoc(doc(db, "submitted_utrs", queryStr));
+            if (utrSnap.exists()) {
+                const uData = utrSnap.data();
+                if (uData.teamId) {
+                    await openTeamDetailsModal(uData.teamId);
+                    return;
+                }
+            }
         }
 
         // If the query completes execution through all loops without finding matching records
-        showToast("🔍 No matching Team Code, Tournament ID, or Player UID found.", "error");
+        showToast("🔍 No matching Team ID, Team Code, Tournament ID, or Player UID found.", "error");
 
     } catch (err) {
         console.error("Global search execution error:", err);
-        showToast("⚠️ Search failed: Permission Denied.", "error");
+        showToast("⚠️ Search failed: " + (err.message || "Permission Denied."), "error");
     }
 };
 
@@ -3221,8 +3327,7 @@ window.searchTeamByCode = async function () {
             return;
         }
 
-        const teamData = teamSnap.docs[0].data();
-        openTeamDetailsModal(teamData.teamId);
+        await openTeamDetailsModal(teamSnap.docs[0].id);
 
     } catch (e) {
         console.error("Error searching team by code:", e);
@@ -3230,7 +3335,7 @@ window.searchTeamByCode = async function () {
     }
 };
 
-// NEW FUNCTION: openTeamDetailsModal - Displays comprehensive team details
+// NEW FUNCTION: openTeamDetailsModal - Displays comprehensive team details & tournament applications
 window.openTeamDetailsModal = async function (teamId) {
     document.getElementById("teamDetailsModalOverlay")?.remove();
 
@@ -3239,12 +3344,12 @@ window.openTeamDetailsModal = async function (teamId) {
     overlay.className = "status-modal-overlay"; // Reuse existing modal overlay styles
 
     overlay.innerHTML = `
-        <div class="status-modal" style="max-width:600px;width:100%;">
+        <div class="status-modal" style="max-width:680px;width:100%;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
-                <h3 style="color:var(--blue); margin:0;">👥 Team Details</h3>
+                <h3 style="color:var(--blue); margin:0;">👥 Team & Application Details</h3>
                 <button onclick="document.getElementById('teamDetailsModalOverlay').remove()" style="background:transparent;border:none;color:#888;font-size:20px;cursor:pointer;">✖</button>
             </div>
-            <div id="teamDetailsContent" style="max-height:70vh; overflow-y:auto; padding-right:10px;">
+            <div id="teamDetailsContent" style="max-height:75vh; overflow-y:auto; padding-right:10px;">
                 <p style="color:#888; text-align:center; padding:20px;">Loading team data…</p>
             </div>
         </div>
@@ -3252,42 +3357,116 @@ window.openTeamDetailsModal = async function (teamId) {
     document.body.appendChild(overlay);
 
     try {
-        const teamDoc = await getDoc(doc(db, "teams", teamId));
-        if (!teamDoc.exists()) {
-            document.getElementById("teamDetailsContent").innerHTML = `<p style="color:var(--red); text-align:center;">Team data not found.</p>`;
+        const [teamDoc, verifByTeamSnap, upcomingByTeamSnap] = await Promise.all([
+            getDoc(doc(db, "teams", teamId)).catch(() => null),
+            getDocs(query(collectionGroup(db, "verifications"), where("teamId", "==", teamId))).catch(() => null),
+            getDocs(query(collectionGroup(db, "upcomingRegistrations"), where("teamId", "==", teamId))).catch(() => null)
+        ]);
+
+        const teamExists = teamDoc && teamDoc.exists();
+        const teamData = teamExists ? teamDoc.data() : {};
+
+        // Collect all tournament applications linked to this teamId
+        const rawApps = [];
+        if (verifByTeamSnap) {
+            verifByTeamSnap.forEach(d => {
+                if (d.ref.parent.parent?.parent?.id === "tournaments") {
+                    rawApps.push({ id: d.id, tournamentId: d.ref.parent.parent.id, ...d.data(), _sourceCollection: "verifications", _stage: "ongoing" });
+                }
+            });
+        }
+        if (upcomingByTeamSnap) {
+            upcomingByTeamSnap.forEach(d => {
+                if (d.ref.parent.parent?.parent?.id === "tournaments") {
+                    rawApps.push({ id: d.id, tournamentId: d.ref.parent.parent.id, ...d.data(), _sourceCollection: "upcomingRegistrations", _stage: "upcoming" });
+                }
+            });
+        }
+
+        if (!teamExists && rawApps.length === 0) {
+            document.getElementById("teamDetailsContent").innerHTML = `<p style="color:var(--red); text-align:center;">No team or application data found for ID: ${escHtml(teamId)}</p>`;
             return;
         }
-        const teamData = teamDoc.data();
 
-        let membersHtml = `<p style="color:#888;">No members found.</p>`;
-        if (Array.isArray(teamData.members) && teamData.members.length > 0) {
-            const memberPromises = teamData.members.map(uid => getDoc(doc(db, "users", uid)));
-            const memberSnaps = await Promise.all(memberPromises);
-            membersHtml = memberSnaps.map(snap => {
-                if (!snap.exists()) return `<div style="color:#888;">Unknown User (UID: ${snap.id})</div>`;
-                const u = snap.data();
-                const isLeader = u.uid === teamData.leaderId;
+        let membersHtml = `<p style="color:#888;">No active roster document found.</p>`;
+        const memberUids = Array.isArray(teamData.members) ? teamData.members : [];
+        if (memberUids.length > 0) {
+            const memberSnaps = await Promise.all(memberUids.map(async uid => {
+                const [uSnap, privSnap] = await Promise.all([
+                    getDoc(doc(db, "users", uid)).catch(() => null),
+                    getDoc(doc(db, "users", uid, "private", "data")).catch(() => null)
+                ]);
+                return { uid, uSnap, privSnap };
+            }));
+            membersHtml = memberSnaps.map(({ uid, uSnap, privSnap }) => {
+                if (!uSnap || !uSnap.exists()) return `<div style="color:#888; padding:6px 0;">Unknown User (UID: ${escHtml(uid)})</div>`;
+                const u = uSnap.data();
+                const p = (privSnap && privSnap.exists()) ? privSnap.data() : {};
+                const email = u.email || p.email || "N/A";
+                const isLeader = uid === teamData.leaderId;
                 return `
-                    <div style="background:#0f0f0f;padding:10px 14px;border-radius:8px;margin-bottom:5px;border-left:3px solid ${isLeader ? 'var(--gold)' : '#333'};">
-                        <span style="color:#fff;font-weight:bold;">${escHtml(u.nickname || u.email?.split('@')[0] || 'N/A')}</span>
-                        ${isLeader ? '<span style="color:var(--gold);font-size:11px;margin-left:8px;">👑 Leader</span>' : ''}
-                        <br><small style="color:#888;">Email: ${escHtml(u.email || 'N/A')}</small>
-                        <br><small style="color:#888;">UID: ${escHtml(u.uid || 'N/A')}</small>
+                    <div style="background:#0f0f0f;padding:10px 14px;border-radius:8px;margin-bottom:6px;border-left:3px solid ${isLeader ? 'var(--gold)' : '#333'};">
+                        <span style="color:#fff;font-weight:bold;">${escHtml(u.nickname || email.split('@')[0] || 'N/A')}</span>
+                        ${isLeader ? '<span style="color:var(--gold);font-size:11px;margin-left:8px;">👑 Team Leader</span>' : ''}
+                        <br><small style="color:#888;">Email: ${escHtml(email)}</small>
+                        <br><small style="color:#888;">Game UID: ${escHtml(u.freeFireUid || 'N/A')} · Auth UID: ${escHtml(uid)}</small>
                     </div>
                 `;
             }).join('');
         }
 
+        // Resolve applicant names for each application
+        const appsWithApplicants = await Promise.all(rawApps.map(async (app) => {
+            const applicantName = await resolveApplicantDisplayName(app.userId || app.id, teamId, app);
+            return { ...app, _applicantName: applicantName };
+        }));
+
+        const appsHtml = appsWithApplicants.length === 0
+            ? `<p style="color:#888; font-size:13px;">No tournament applications found for this team yet.</p>`
+            : appsWithApplicants.map(app => {
+                const tTitle = getTournamentDisplayTitle(app.tournamentId);
+                const utr = app.utr || app.paymentUtr || "—";
+                const playersList = Array.isArray(app.playersData) && app.playersData.length
+                    ? app.playersData.map((p, idx) => `<div style="font-size:12px; color:#ccc;">P${idx + 1}: <b>${escHtml(p.uid || '—')}</b> (${escHtml(p.nickname || '—')})</div>`).join('')
+                    : (Array.isArray(app.uids) ? `<div style="font-size:12px; color:#ccc;">UIDs: ${escHtml(app.uids.join(', '))}</div>` : '');
+
+                return `
+                    <div style="background:#0f0f0f; border:1px solid #2a2a2a; border-radius:8px; padding:12px; margin-bottom:10px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                            <strong style="color:#fff;">🏆 ${escHtml(tTitle)} <span style="color:#666;font-size:11px;">(${escHtml(app.tournamentId)})</span></strong>
+                            <span style="font-size:11px; padding:2px 8px; border-radius:12px; background:#1f2937; color:#00ff88; font-weight:700;">${escHtml((app.status || 'pending').toUpperCase())} · ${escHtml(app._stage)}</span>
+                        </div>
+                        <div style="font-size:12px; color:#aaa; display:grid; gap:3px; margin-bottom:8px;">
+                            <div><b>Applicant:</b> ${escHtml(app._applicantName)} <span style="color:#666;">(${escHtml(app.userId || app.id)})</span></div>
+                            <div><b>Phone:</b> ${escHtml(app.phone || '—')} · <b>Backup Email:</b> ${escHtml(app.backupEmail || '—')}</div>
+                            <div><b>Payout UPI:</b> ${escHtml(app.payoutUpiId || '—')}</div>
+                            <div><b>Payment Status:</b> ${escHtml(app.paymentStatus || 'pending')} · <b>UTR:</b> <span style="color:#00ff88;">${escHtml(utr)}</span></div>
+                        </div>
+                        ${playersList ? `<div style="background:#161616; padding:8px; border-radius:6px; margin-bottom:8px;">${playersList}</div>` : ''}
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <button onclick="document.getElementById('teamDetailsModalOverlay').remove(); viewStatusModal('${app.tournamentId}','${app.id}');" style="padding:6px 10px; background:#1f2937; color:#fff; border:1px solid #374151; border-radius:6px; cursor:pointer; font-size:12px;">📊 View Status</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+        const firstApp = appsWithApplicants[0] || {};
+        const leaderNameDisplay = teamData.leaderName || firstApp._applicantName || 'N/A';
+
         document.getElementById("teamDetailsContent").innerHTML = `
             <div style="display:grid;gap:10px;margin-bottom:20px;">
-                <div class="status-row"><span class="s-label">Team Name</span><span class="s-value">${escHtml(teamData.teamName || 'N/A')}</span></div>
-                <div class="status-row"><span class="s-label">Team Code</span><span class="s-value" style="color:var(--gold);font-weight:bold;">${escHtml(teamData.code || 'N/A')}</span></div>
-                <div class="status-row"><span class="s-label">Leader ID</span><span class="s-value">${escHtml(teamData.leaderId || 'N/A')}</span></div>
-                <div class="status-row"><span class="s-label">Members</span><span class="s-value">${teamData.members?.length || 0}/${teamData.maxMembers || 0}</span></div>
+                <div class="status-row"><span class="s-label">Team ID</span><span class="s-value" style="font-family:monospace;color:var(--blue);">${escHtml(teamId)}</span></div>
+                <div class="status-row"><span class="s-label">Team Name</span><span class="s-value">${escHtml(teamData.teamName || firstApp.teamName || 'N/A')}</span></div>
+                <div class="status-row"><span class="s-label">Team Code</span><span class="s-value" style="color:var(--gold);font-weight:bold;">${escHtml(teamData.code || firstApp.teamCode || 'N/A')}</span></div>
+                <div class="status-row"><span class="s-label">Leader / Applicant</span><span class="s-value">${escHtml(leaderNameDisplay)}</span></div>
+                <div class="status-row"><span class="s-label">Leader ID</span><span class="s-value" style="font-family:monospace;font-size:12px;">${escHtml(teamData.leaderId || firstApp.userId || 'N/A')}</span></div>
+                <div class="status-row"><span class="s-label">Members</span><span class="s-value">${memberUids.length}/${teamData.maxMembers || 5}</span></div>
                 <div class="status-row"><span class="s-label">Created At</span><span class="s-value">${teamData.createdAt?.toDate?.()?.toLocaleString("en-IN") || 'N/A'}</span></div>
             </div>
-            <h4 style="color:#fff;margin-top:20px;margin-bottom:10px;border-bottom:1px solid #222;padding-bottom:5px;">Team Roster</h4>
+            <h4 style="color:#fff;margin-top:16px;margin-bottom:10px;border-bottom:1px solid #222;padding-bottom:5px;">Team Roster</h4>
             ${membersHtml}
+            <h4 style="color:#fff;margin-top:20px;margin-bottom:10px;border-bottom:1px solid #222;padding-bottom:5px;">Tournament Applications (${appsWithApplicants.length})</h4>
+            ${appsHtml}
         `;
 
     } catch (e) {

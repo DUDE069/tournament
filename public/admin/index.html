@@ -481,7 +481,7 @@
  <div class="admin-header">
     <h1>🎮 NPC ESPORTS</h1>
     <div class="header-actions">
-      <input type="text" id="globalSearch" placeholder="Search Team Code or Tourney ID..." style="padding:8px 12px; border-radius:6px; border:1px solid #333; background:#1a1a1a; color:#fff;">
+      <input type="text" id="globalSearch" placeholder="Search Team ID, Code, Name, UID, Tourney..." onkeydown="if(event.key==='Enter') executeGlobalSearch()" style="padding:8px 12px; border-radius:6px; border:1px solid #333; background:#1a1a1a; color:#fff;">
       <button onclick="executeGlobalSearch()" style="background:#4a90e2; color:#fff; border:none; padding:8px 16px; border-radius:6px; cursor:pointer; font-weight:bold;">Search</button>
       <button class="logout-btn" onclick="logout()">Logout</button>
     </div>
@@ -839,6 +839,6 @@
   </div><!-- /content -->
 </div><!-- /admin-panel -->
 
-<script type="module" src="admin.js?v=1000022"></script>
+<script type="module" src="admin.js?v=1000023"></script>
 </body>
 </html>
