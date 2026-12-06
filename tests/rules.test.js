@@ -449,4 +449,109 @@ describe('Firestore Rules', () => {
       await assertSucceeds(unauthDb.collection('broadcastNotifications').doc('b1').get());
     });
   });
+
+  describe('12. Registration Resubmission & UTR Update Flows', () => {
+    it('allows ongoing registration pendingPayment create and UTR update, while blocking verified overwrite', async () => {
+      const db = getAuthedDB({ uid: 'alice' });
+      const pendingRef = db.collection('users').doc('alice').collection('pendingPayment').doc('t1');
+
+      // Missing paymentStatus fails (old bug)
+      await assertFails(pendingRef.set({ tournamentId: 't1', teamName: 'Alpha' }));
+
+      // Valid ongoing registration pendingPayment create succeeds
+      await assertSucceeds(pendingRef.set({
+        userId: 'alice',
+        tournamentId: 't1',
+        teamName: 'Alpha',
+        paymentStatus: 'pending',
+      }));
+
+      // Updating with valid 12-digit UTR and pending_verification succeeds
+      await assertSucceeds(pendingRef.set({
+        paymentStatus: 'pending_verification',
+        tournamentId: 't1',
+        utr: '123456789012',
+      }, { merge: true }));
+
+      // Cannot escalate to verified
+      await assertFails(pendingRef.update({ paymentStatus: 'verified' }));
+
+      // Once admin marks verified, user cannot overwrite it back to pending
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await context.firestore().collection('users').doc('alice').collection('pendingPayment').doc('t1').update({
+          paymentStatus: 'verified',
+        });
+      });
+      await assertFails(pendingRef.set({ paymentStatus: 'pending', tournamentId: 't1' }, { merge: true }));
+    });
+
+    it('allows rejected application resubmission on verifications and upcomingRegistrations, while blocking self-approval', async () => {
+      const db = getAuthedDB({ uid: 'alice' });
+
+      // Cannot create with status: approved
+      await assertFails(db.collection('tournaments').doc('t1').collection('verifications').doc('alice').set({
+        userId: 'alice',
+        status: 'approved',
+        paymentStatus: 'pending',
+      }));
+      await assertFails(db.collection('tournaments').doc('t1').collection('upcomingRegistrations').doc('alice').set({
+        userId: 'alice',
+        status: 'approved',
+        paymentStatus: 'pending',
+      }));
+      await assertFails(db.collection('users').doc('alice').collection('upcomingRegistrations').doc('t1').set({
+        tournamentId: 't1',
+        status: 'approved',
+        paymentStatus: 'pending',
+      }));
+
+      // Seed rejected registrations
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await adminDb.collection('tournaments').doc('t1').collection('verifications').doc('alice').set({
+          userId: 'alice',
+          status: 'rejected',
+          paymentStatus: 'pending',
+        });
+        await adminDb.collection('tournaments').doc('t1').collection('upcomingRegistrations').doc('alice').set({
+          userId: 'alice',
+          status: 'rejected',
+          paymentStatus: 'pending',
+        });
+        await adminDb.collection('users').doc('alice').collection('upcomingRegistrations').doc('t1').set({
+          tournamentId: 't1',
+          status: 'rejected',
+          paymentStatus: 'pending',
+        });
+      });
+
+      // Resubmitting rejected -> pending succeeds
+      await assertSucceeds(db.collection('tournaments').doc('t1').collection('verifications').doc('alice').update({
+        status: 'pending',
+        paymentStatus: 'pending',
+        phone: '+919876543210',
+      }));
+      await assertSucceeds(db.collection('tournaments').doc('t1').collection('upcomingRegistrations').doc('alice').update({
+        status: 'pending',
+        paymentStatus: 'pending',
+        phone: '+919876543210',
+      }));
+      await assertSucceeds(db.collection('users').doc('alice').collection('upcomingRegistrations').doc('t1').set({
+        tournamentId: 't1',
+        status: 'pending',
+        paymentStatus: 'pending',
+      }, { merge: true }));
+
+      // Self-approval via update still fails
+      await assertFails(db.collection('tournaments').doc('t1').collection('verifications').doc('alice').update({
+        status: 'approved',
+      }));
+      await assertFails(db.collection('tournaments').doc('t1').collection('upcomingRegistrations').doc('alice').update({
+        status: 'approved',
+      }));
+      await assertFails(db.collection('users').doc('alice').collection('upcomingRegistrations').doc('t1').update({
+        status: 'approved',
+      }));
+    });
+  });
 });

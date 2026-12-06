@@ -327,6 +327,65 @@ window.autoFillRegistrationData = async function() {
 // ===============================
 // UPCOMING TOURNAMENT REGISTRATION (Phase 1)
 // ===============================
+function resetRegistrationFormState() {
+    document.getElementById("reviewNotice")?.remove();
+    document.getElementById("upcomingDateBanner")?.remove();
+
+    const gCont = document.getElementById("guidelinesContainer");
+    if (gCont) gCont.style.display = "block";
+    const agreeEl = document.getElementById("agreeGuidelines");
+    if (agreeEl) agreeEl.checked = false;
+
+    const editableInputIds = [
+        "uidPlayer1", "uidPlayer2", "uidPlayer3", "uidPlayer4", "uidPlayer5",
+        "nickPlayer1", "nickPlayer2", "nickPlayer3", "nickPlayer4", "nickPlayer5",
+        "joinPhone", "joinBackupEmail", "joinPayoutUpiId"
+    ];
+    editableInputIds.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.readOnly = false;
+            el.style.background = "";
+            el.style.color = "";
+            el.style.border = "";
+            el.style.borderColor = "";
+            const label = el.previousElementSibling;
+            if (label && label.tagName === "LABEL") {
+                label.innerHTML = label.innerHTML
+                    .replace(/ <span style="color:#ff4444;font-size:12px;">❌ Action Required<\/span>/g, "")
+                    .replace(/ <span style="color:#00ff88;font-size:11px;margin-left:5px;">✓ Verified<\/span>/g, "")
+                    .replace(/ <span style="color:#00ff88;font-size:11px;">✓ Verified<\/span>/g, "")
+                    .replace(/ <span style="color:#ffd700;font-size:11px;">\(Pending Verification\)<\/span>/g, "");
+            }
+        }
+    });
+
+    ["typePlayer1", "typePlayer2", "typePlayer3", "typePlayer4", "typePlayer5"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.disabled = false;
+            el.style.background = "";
+            el.style.color = "";
+        }
+    });
+
+    const walletBalance = document.getElementById("walletBalance");
+    if (walletBalance?.parentElement) walletBalance.parentElement.style.display = "";
+    const entryFeeDisplay = document.getElementById("joinEntryFeeDisplay");
+    if (entryFeeDisplay?.parentElement) entryFeeDisplay.parentElement.style.display = "";
+
+    const submitBtn = document.getElementById("joinSubmitBtn");
+    if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.onclick = null;
+        submitBtn.textContent = "Submit for Verification →";
+        submitBtn.style.background = "#00ff88";
+        submitBtn.style.color = "#000";
+        submitBtn.style.border = "none";
+        submitBtn.style.cursor = "pointer";
+    }
+}
+
 window.handleUpcomingRegister = async function(tournamentId) {
     if (!currentUser) { openLogin(); return; }
 
@@ -335,28 +394,28 @@ window.handleUpcomingRegister = async function(tournamentId) {
 
     // Check if user already submitted for upcoming tournament
     try {
-        let exists = false;
-        let isApproved = false;
+        let existingData = null;
         
         let snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
         if (snap.exists()) {
-            exists = true;
-            isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+            existingData = snap.data();
         } else {
             snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", currentUser.uid));
             if (snap.exists()) {
-                exists = true;
-                isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                existingData = snap.data();
             } else {
                 snap = await getDoc(doc(db, "users", currentUser.uid, "upcomingRegistrations", tournamentId));
                 if (snap.exists()) {
-                    exists = true;
-                    isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                    existingData = snap.data();
                 }
             }
         }
 
-        if (exists) {
+        if (existingData) {
+            if (existingData.status === 'rejected') {
+                window.editRejectedApplication(tournamentId);
+                return;
+            }
             // Show the filled out form where everything is read-only except UPI
             showApprovedReviewInterface(tournamentId, currentUser.uid);
             return; 
@@ -376,6 +435,8 @@ window.handleUpcomingRegister = async function(tournamentId) {
         return;
     }
 
+    resetRegistrationFormState();
+    window.originalApplicationData = null;
     window.currentJoiningTournament = tournamentId;
     document.getElementById('player5Container').style.display = 'block';
     if(document.getElementById('enablePlayer5')) document.getElementById('enablePlayer5').checked = false;
@@ -1305,28 +1366,28 @@ document.getElementById('player5Container').style.display = 'none';
 
     // ── Check if user already submitted ──────────────────
     try {
-        let exists = false;
-        let isApproved = false;
+        let existingData = null;
         
         let snap = await getDoc(doc(db, "tournaments", tournamentId, "verifications", currentUser.uid));
         if (snap.exists()) {
-            exists = true;
-            isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+            existingData = snap.data();
         } else {
             snap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
             if (snap.exists()) {
-                exists = true;
-                isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                existingData = snap.data();
             } else {
                 snap = await getDoc(doc(db, "users", currentUser.uid, "pendingPayment", tournamentId));
                 if (snap.exists()) {
-                    exists = true;
-                    isApproved = (snap.data().status === 'approved' || snap.data().status === 'accepted');
+                    existingData = snap.data();
                 }
             }
         }
 
-        if (exists) {
+        if (existingData) {
+            if (existingData.status === 'rejected') {
+                window.editRejectedApplication(tournamentId);
+                return;
+            }
             // Show the filled out form where everything is read-only except UPI
             showApprovedReviewInterface(tournamentId, currentUser.uid);
             return;
@@ -1336,6 +1397,8 @@ document.getElementById('player5Container').style.display = 'none';
     }
     // ── END already-submitted check ───────────────────────────
 
+    resetRegistrationFormState();
+    window.originalApplicationData = null;
     window.currentJoiningTournament = tournamentId;
     window.currentTournamentCategory = 'ongoing';
     if (!userProfile?.teamId) {
@@ -1434,48 +1497,14 @@ function infoRowUser(label, value) {
         </div>`;
 }
 
-window.closeJoinModal = function() {
-    document.getElementById('joinTournamentModal').style.display  = 'none';
-    document.getElementById('uidCheckingOverlay').style.display   = 'none';
-    document.getElementById('processingOverlay').style.display    = 'none';
-    document.getElementById('viewerBlocker').style.display        = 'none';
-    document.body.style.overflow = 'auto';
-
-    const submitBtn = document.getElementById('joinSubmitBtn');
-    if (submitBtn) {
-        submitBtn.disabled    = false;
-        submitBtn.textContent = 'Submit for Verification →';
-    }
-
-    document.getElementById('registrationContainer').style.display = 'none';
-    window.currentJoiningTournament = null;
-
-    window.currentTournamentCategory = null; // FIX: Reset category on modal close
-    if (window.headerTimerInterval) {
-        clearInterval(window.headerTimerInterval);
-        window.headerTimerInterval = null;
-    }
-
-    console.log('✅ Modal fully reset');
-};
-
-window.showGuidelines = function() {
-    const modal = document.getElementById("guidelinesModal");
-    if (modal) modal.style.display = "block";
-};
-
-window.closeGuidelines = function() {
-    const modal = document.getElementById("guidelinesModal");
-    if (modal) modal.style.display = "none";
-};
-
 // ===============================
 // FORM SUBMISSION (Handles BOTH Ongoing & Upcoming)
 // ===============================
-document.addEventListener("DOMContentLoaded", function() {
+function initRegistrationFormHandler() {
     AppLog.info("[INIT] Successfully opened the website and loaded DOM.");
     const form = document.getElementById("tournamentJoinForm");
-    if (!form) return;
+    if (!form || form.dataset.submitBound === "true") return;
+    form.dataset.submitBound = "true";
 
     form.addEventListener("submit", async function(e) {
         e.preventDefault();
@@ -1599,6 +1628,7 @@ document.addEventListener("DOMContentLoaded", function() {
         document.body.appendChild(waitOverlay);
         document.getElementById('cancelWaitBtn')?.addEventListener('click', () => {
             document.getElementById('submitWaitOverlay')?.remove();
+            if (processing) processing.style.display = "none";
             if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.textContent = isUpcoming ? "Register Team →" : "Submit for Verification →";
@@ -1633,21 +1663,26 @@ document.addEventListener("DOMContentLoaded", function() {
             const teamIdToCheck = userProfile.teamId;
             
             // Determine if this is a brand new application or an edit of a rejected one
-            const isEditing = window.originalApplicationData !== undefined && window.originalApplicationData !== null;
+            let isEditing = window.originalApplicationData !== undefined && window.originalApplicationData !== null;
 
             // ✅ Direct Firestore Duplicate Registration Check (Instant, 100% reliable, zero CORS/Render errors)
             if (!isEditing && teamIdToCheck) {
                 try {
-                    const existingRegSnap = await getDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", currentUser.uid));
-                    if (existingRegSnap.exists() && existingRegSnap.data().status !== 'rejected') {
-                        document.getElementById('submitWaitOverlay')?.remove();
-                        if (submitBtn) {
-                            submitBtn.disabled = false;
-                            submitBtn.textContent = isUpcoming ? "Register Team →" : "Submit for Verification →";
+                    const targetCol = isUpcoming ? "upcomingRegistrations" : "verifications";
+                    const existingRegSnap = await getDoc(doc(db, "tournaments", tournamentId, targetCol, userId));
+                    if (existingRegSnap.exists()) {
+                        if (existingRegSnap.data().status === 'rejected') {
+                            isEditing = true;
+                        } else {
+                            document.getElementById('submitWaitOverlay')?.remove();
+                            if (submitBtn) {
+                                submitBtn.disabled = false;
+                                submitBtn.textContent = isUpcoming ? "Register Team →" : "Submit for Verification →";
+                            }
+                            if (processing) processing.style.display = "none";
+                            showMessage("❌ Your team is already registered for this tournament!");
+                            return;
                         }
-                        if (processing) processing.style.display = "none";
-                        showMessage("❌ Your team is already registered for this tournament!");
-                        return;
                     }
                 } catch(e) {
                     console.warn('Duplicate registration check fallback:', e);
@@ -1667,7 +1702,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
 
                 const regData = {
-                    userId:       auth.currentUser.uid, // 🔒 EXPLICIT UID INJECTION
+                    userId:       userId, // 🔒 EXPLICIT UID INJECTION
                     teamId:       userProfile.teamId,
                     teamName:     userProfile.teamName,
                     teamCode:     userProfile.teamCode || "",
@@ -1688,44 +1723,32 @@ document.addEventListener("DOMContentLoaded", function() {
                 console.log("--- STARTING UPCOMING SUBMISSION ---");
                 
                 // Write 1: Upcoming Registration Ticket
-                try {
-                    const path1 = `tournaments/${tournamentId}/upcomingRegistrations/${userId}`;
-                    console.log(`Path 1: ${path1}`);
-                    if (isEditing) {
-                        regData.rejectedFields = [];
-                        regData.userId = auth.currentUser.uid;
-                        console.log("Payload 1 (Update):", JSON.stringify(regData));
-                        await updateDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId), regData);
-                    } else {
-                        regData.registeredAt = serverTimestamp();
-                        regData.userId = auth.currentUser.uid;
-                        console.log("Payload 1 (New):", JSON.stringify(regData));
-                        await setDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId), regData);
-                    }
-                    console.log("Write 1: SUCCESS");
-                } catch (e) {
-                    console.error("Write 1 FAILED:", e.message);
+                if (isEditing) {
+                    regData.rejectedFields = [];
+                    regData.updatedAt = serverTimestamp();
+                    await updateDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId), regData);
+                } else {
+                    regData.registeredAt = serverTimestamp();
+                    regData.submittedAt = serverTimestamp();
+                    await setDoc(doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId), regData);
                 }
+                console.log("Write 1: SUCCESS");
 
                 // Write 2: User Profile History
-                try {
-                    const path2 = `users/${userId}/upcomingRegistrations/${tournamentId}`;
-                    console.log(`Path 2: ${path2}`);
-                    const historyPayload = {
-                        tournamentId:   tournamentId,
-                        title:          tournament.title,
-                        eventDate:      tournament.eventDate || null,
-                        teamName:       userProfile.teamName,
-                        status:         "pending",
-                        entryFee:       tournament.entryFee || 0,
-                        registeredAt:   serverTimestamp()
-                    };
-                    console.log("Payload 2:", JSON.stringify(historyPayload));
-                    await setDoc(doc(db, "users", userId, "upcomingRegistrations", tournamentId), historyPayload, { merge: true });
-                    console.log("Write 2: SUCCESS");
-                } catch (e) {
-                    console.error("Write 2 FAILED:", e.message);
-                }
+                const historyPayload = {
+                    userId:         userId,
+                    teamId:         userProfile.teamId,
+                    tournamentId:   tournamentId,
+                    title:          tournament.title,
+                    eventDate:      tournament.eventDate || null,
+                    teamName:       userProfile.teamName,
+                    status:         "pending",
+                    paymentStatus:  "pending",
+                    entryFee:       tournament.entryFee || 0,
+                    registeredAt:   serverTimestamp()
+                };
+                await setDoc(doc(db, "users", userId, "upcomingRegistrations", tournamentId), historyPayload, { merge: true });
+                console.log("Write 2: SUCCESS");
 
                 listenToUpcomingApproval(tournamentId, userId);
 
@@ -1742,7 +1765,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
 
                 const verifData = {
-                    userId:      auth.currentUser.uid, // 🔒 EXPLICIT UID INJECTION
+                    userId:      userId, // 🔒 EXPLICIT UID INJECTION
                     teamId:      userProfile.teamId,
                     teamName:    userProfile.teamName,
                     teamCode:    userProfile.teamCode || "",
@@ -1761,36 +1784,27 @@ document.addEventListener("DOMContentLoaded", function() {
                 if (isEditing) {
                     // ✅ FIX: Update existing document safely
                     verifData.rejectedFields = []; // Clear old errors
-                    verifData.userId = auth.currentUser.uid; // 🔥 FORCED INJECTION FOR RULES
+                    verifData.updatedAt = serverTimestamp();
                     console.log("Submitting Live Payload (Update):", verifData);
                     await updateDoc(doc(db, "tournaments", tournamentId, "verifications", userId), verifData);
                 } else {
                     // Create new document
                     verifData.submittedAt = serverTimestamp();
-                    verifData.userId = auth.currentUser.uid; // 🔥 FORCED INJECTION FOR RULES
                     console.log("Submitting Live Payload (New):", verifData);
                     await setDoc(doc(db, "tournaments", tournamentId, "verifications", userId), verifData);
                 }
 
                 await setDoc(doc(db, "users", userId, "pendingPayment", tournamentId), {
+                    userId:       userId,
                     tournamentId: tournamentId,
                     teamName:     userProfile.teamName,
                     uids:         uids,
                     phone:        formattedPhone,
                     backupEmail:  backupEmail,
                     entryFee:     tournament?.entryFee || 0,
+                    paymentStatus: "pending",
                     submittedAt:  serverTimestamp()
                 }, { merge: true });
-
-                try {
-                    await setDoc(
-                        doc(db, "tournaments", tournamentId, "lockedRegistrations", userId),
-                        { lockedAt: serverTimestamp(), editable: false },
-                        { merge: true }
-                    );
-                } catch (e) {
-                    console.warn("[SECURITY] Could not write to lockedRegistrations (requires admin permissions):", e.message);
-                }
 
                 listenToVerification(tournamentId, userId);
             }
@@ -1899,7 +1913,23 @@ document.addEventListener("DOMContentLoaded", function() {
             submitBtn.textContent = isUpcoming ? "Register Team →" : "Submit for Verification →";
         }
     });
-});
+}
+
+window.showGuidelines = function() {
+    const modal = document.getElementById("guidelinesModal");
+    if (modal) modal.style.display = "block";
+};
+
+window.closeGuidelines = function() {
+    const modal = document.getElementById("guidelinesModal");
+    if (modal) modal.style.display = "none";
+};
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initRegistrationFormHandler);
+} else {
+    initRegistrationFormHandler();
+}
 // ===============================
 // PAYMENT INTERFACE WARNING
 // ===============================
@@ -5911,7 +5941,7 @@ function listenToUpcomingApproval(tournamentId, userId) {
         
         if (data.status === "approved" && !data.notified) {
             // Mark as notified so we don't show popup twice
-            await updateDoc(ref, { notified: true });
+            try { await updateDoc(ref, { notified: true }); } catch (_) {}
             
             // Show approval popup with Date reminder
             const eventDate = data.eventDate ? new Date(data.eventDate).toLocaleDateString('en-IN', {
@@ -5929,7 +5959,7 @@ function listenToUpcomingApproval(tournamentId, userId) {
             );
             
         } else if (data.status === "rejected" && !data.notified) {
-            await updateDoc(ref, { notified: true });
+            try { await updateDoc(ref, { notified: true }); } catch (_) {}
             
             showPopup(
                 "error",
@@ -6242,7 +6272,23 @@ if (submitBtn) {
         // Hide guidelines container since they can't pay yet
         const gCont = document.getElementById("guidelinesContainer");
         if(gCont) gCont.style.display = "none";
-    } else if (regData.paymentStatus === 'submitted') {
+    } else if (regData.status === 'rejected') {
+        submitBtn.textContent = "✏️ Edit & Resubmit Application";
+        submitBtn.disabled = false;
+        submitBtn.style.background = "#ff4444";
+        submitBtn.style.color = "#fff";
+        submitBtn.style.border = "none";
+        submitBtn.style.cursor = "pointer";
+
+        const gCont = document.getElementById("guidelinesContainer");
+        if (gCont) gCont.style.display = "none";
+
+        submitBtn.onclick = function(e) {
+            e.preventDefault();
+            closeJoinModal();
+            window.editRejectedApplication(tournamentId);
+        };
+    } else if (regData.paymentStatus === 'submitted' || regData.paymentStatus === 'pending_verification') {
         submitBtn.textContent = "Retry / Re-enter UTR";
         submitBtn.disabled = false;
         
@@ -6420,6 +6466,16 @@ if (submitBtn) {
                         </p>
                     </div>
                 `;
+            } else if (regData.status === 'rejected') {
+                const reasonText = window.escHtml(regData.rejectionNote || regData.rejectionReason || "Please check your details and resubmit.");
+                notice.innerHTML = `
+                    <div style="background:rgba(255,68,68,0.12); border:1px solid #ff4444; border-radius:8px; padding:15px; margin-bottom:20px;">
+                        <h4 style="color:#ff4444; margin:0 0 8px 0;">❌ Application Rejected</h4>
+                        <p style="color:#fca5a5; margin:0; font-size:13px; line-height:1.5;">
+                            Reason: ${reasonText}
+                        </p>
+                    </div>
+                `;
             } else {
                 notice.innerHTML = `
                     <div style="background:#1a2a1a; border:1px solid #00ff88; border-radius:8px; padding:15px; margin-bottom:20px;">
@@ -6441,7 +6497,7 @@ if (submitBtn) {
 }
 
 // Modify closeJoinModal to clean up the review notice if present
-window.closeJoinModal = function() {
+function closeJoinModal() {
     const modal = document.getElementById('joinTournamentModal');
     if (modal) modal.style.display = 'none';
     
@@ -6456,39 +6512,20 @@ window.closeJoinModal = function() {
     
     document.body.style.overflow = 'auto';
     
-    // Remove review notice if exists
-    const reviewNotice = document.getElementById("reviewNotice");
-    if (reviewNotice) reviewNotice.remove();
-    
-    // Reset button
-    const submitBtn = document.getElementById('joinSubmitBtn');
-    if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Submit for Verification →';
-        submitBtn.style.background = '#00ff88';
-        submitBtn.onclick = null;
-    }
-    
-    // Reset fields to editable
-    ["uidPlayer1", "uidPlayer2", "uidPlayer3", "uidPlayer4", "uidPlayer5", "joinPhone", "joinBackupEmail"].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-            el.readOnly = false;
-            el.style.background = '';
-            el.style.color = '';
-            el.style.borderColor = '';
-        }
-    });
+    resetRegistrationFormState();
     
     const regContainer = document.getElementById('registrationContainer');
     if (regContainer) regContainer.style.display = 'none';
     
+    window.originalApplicationData = null;
     window.currentJoiningTournament = null;
+    window.currentTournamentCategory = null;
     if (window.headerTimerInterval) {
         clearInterval(window.headerTimerInterval);
         window.headerTimerInterval = null;
     }
-};
+}
+window.closeJoinModal = closeJoinModal;
 
 
 // ===============================
@@ -8304,9 +8341,12 @@ window.editRejectedApplication = async function(tournamentId) {
     if (!docSnap.exists()) return;
     
     const data = docSnap.data();
+    resetRegistrationFormState();
     window.originalApplicationData = data; // Store to track edited fields
     window.currentJoiningTournament = tournamentId;
     window.currentTournamentCategory = isUpcoming ? 'upcoming' : 'ongoing';
+    const p5Container = document.getElementById('player5Container');
+    if (p5Container) p5Container.style.display = isUpcoming ? 'block' : 'none';
 
     // ✅ FIX: Fetch tournament details to populate the entry fee and title
     const tournament = tournaments.find(t => t.id === tournamentId);
@@ -8333,6 +8373,7 @@ window.editRejectedApplication = async function(tournamentId) {
         for(let i=1; i<=4; i++) {
             if(document.getElementById(`uidPlayer${i}`)) document.getElementById(`uidPlayer${i}`).value = data.playersData[i-1]?.uid || "";
             if(document.getElementById(`nickPlayer${i}`)) document.getElementById(`nickPlayer${i}`).value = data.playersData[i-1]?.nickname || "";
+            if(document.getElementById(`typePlayer${i}`) && data.playersData[i-1]?.type) document.getElementById(`typePlayer${i}`).value = data.playersData[i-1].type;
         }
         if (data.playersData[4]) {
             document.getElementById("enablePlayer5").checked = true;
@@ -8341,6 +8382,8 @@ window.editRejectedApplication = async function(tournamentId) {
             document.getElementById("nickPlayer5").value = data.playersData[4].nickname || "";
         }
     }
+    const phoneInput = document.getElementById("joinPhone");
+    if (phoneInput) phoneInput.value = String(data.phone || "").replace(/^\+91/, "");
     document.getElementById("joinBackupEmail").value = data.backupEmail || "";
     document.getElementById("joinPayoutUpiId").value = data.payoutUpiId || "";
     
@@ -9522,7 +9565,7 @@ window.submitBrokerRegistration = async function(tournamentId) {
             playersData,
             uids: playersData.map(p => p.uid),
             status:        'pending',
-            paymentStatus: 'Pending Payment',
+            paymentStatus: 'pending',
             submittedAt:   serverTimestamp(),
             isBrokerEntry: true,
         });
@@ -9538,6 +9581,7 @@ window.submitBrokerRegistration = async function(tournamentId) {
             playersData,
             uids: playersData.map(p => p.uid),
             status:  'pending',
+            paymentStatus: 'pending',
             type:    'broker',
             submittedAt: serverTimestamp(),
         });
@@ -9667,24 +9711,10 @@ window.cancelRegistrationUserSide = async function(tournamentId) {
         // Remove from tournament's upcoming registrations
         batch.delete(doc(db, "tournaments", tournamentId, "upcomingRegistrations", uid));
         
-        // Also remove from verifications if it's there
+        // Also remove from verifications and pendingPayment if present
         batch.delete(doc(db, "tournaments", tournamentId, "verifications", uid));
+        batch.delete(doc(db, "users", uid, "pendingPayment", tournamentId));
 
-        // NEW LOGIC: Clean up the registration mirror for all team members
-        if (typeof userProfile !== 'undefined' && userProfile && userProfile.teamId) {
-            try {
-                const teamSnap = await getDoc(doc(db, "teams", userProfile.teamId));
-                if (teamSnap.exists()) {
-                    const members = teamSnap.data().members || [];
-                    for (const memberUid of members) {
-                        batch.delete(doc(db, "users", memberUid, "upcomingRegistrations", tournamentId));
-                    }
-                }
-            } catch (err) {
-                console.warn("Could not fetch team to cleanup members:", err);
-            }
-        }
-        
         await batch.commit();
         showMessage("Registration cancelled successfully.");
         
