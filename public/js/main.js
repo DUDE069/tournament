@@ -1214,14 +1214,22 @@ window.shareViaApp = function(platform) {
     const shareUrl = `${window.location.origin}${window.location.pathname}?tournament=${encodeURIComponent(tourney.id)}`;
     const shareText = `🔥 Register now for ${tourney.title} on NPC Esports! Prize Pool: ₹${tourney.prize?.first || 0}. Compete here: ${shareUrl}`;
 
-    if (platform === 'whatsapp') {
-        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`, '_blank');
-    } else if (platform === 'telegram') {
-        window.open(`https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`, '_blank');
-    } else if (platform === 'facebook') {
-        window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`, '_blank');
-    } else if (platform === 'x') {
-        window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}`, '_blank');
+    const targetUrl = platform === 'whatsapp'
+        ? `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`
+        : platform === 'telegram'
+            ? `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`
+            : platform === 'facebook'
+                ? `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`
+                : platform === 'x'
+                    ? `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}`
+                    : null;
+
+    if (targetUrl) {
+        if (detectNativeApp()) {
+            window.location.href = targetUrl;
+        } else {
+            window.open(targetUrl, '_blank');
+        }
     } else if (platform === 'messages') {
         window.location.href = `sms:?body=${encodeURIComponent(shareText)}`;
     } else if (platform === 'embed') {
@@ -1850,9 +1858,13 @@ function initRegistrationFormHandler() {
 
             try {
                 const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+                const authToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
                 fetch(`${targetBackendUrl}/send-targeted`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+                    },
                     body: JSON.stringify({
                         uids: [userId],
                         title: "📝 Registration Submitted!",
@@ -1884,9 +1896,13 @@ function initRegistrationFormHandler() {
                 if (squadUids.length > 0) {
                     try {
                         const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+                        const authToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
                         fetch(`${targetBackendUrl}/send-targeted`, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: {
+                                'Content-Type': 'application/json',
+                                ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+                            },
                             body: JSON.stringify({
                                 uids: squadUids,
                                 title: "🎮 Team Registered!",
@@ -2887,7 +2903,13 @@ onAuthStateChanged(auth, async (user) => {
 
         // Only start PRIVATE listeners here
         
-        // NEW: Safely call setupNotifications on login
+        // NEW: Flush any native Android FCM token received before auth hydrated, or setup web notifications
+        const pendingNativeToken = window._pendingNativeFcmToken || localStorage.getItem('npc_native_fcm_token');
+        if (pendingNativeToken && typeof window.saveNativeFcmToken === 'function') {
+            window.saveNativeFcmToken(pendingNativeToken).catch(err =>
+                console.warn("[NOTIF SETUP] Native FCM flush error:", err)
+            );
+        }
         try {
             // The 'app' object can be accessed via auth.app
             await setupNotifications(auth.app, db, auth);
@@ -3440,9 +3462,13 @@ window.processUpcomingPayment = async function(tournamentId) {
         // Push notification for user APK/Web
         try {
             const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+            const authToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
             fetch(`${targetBackendUrl}/send-targeted`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+                },
                 body: JSON.stringify({
                     uids: [currentUser.uid],
                     title: "💳 Payment Verification Pending",
@@ -9095,8 +9121,34 @@ window._addPayLaterNotification = async function(tournamentId, tournamentName, e
 };
 
 // =============================================================================
-// PART 4.4 — BROWSER PUSH NOTIFICATION SYSTEM
+// PART 4.4 — BROWSER & NATIVE APK PUSH NOTIFICATION SYSTEM
 // =============================================================================
+window.saveNativeFcmToken = async function(token) {
+    if (typeof token !== 'string' || !token.trim()) return false;
+    const cleanToken = token.trim();
+    window._pendingNativeFcmToken = cleanToken;
+    try { localStorage.setItem('npc_native_fcm_token', cleanToken); } catch (_) {}
+
+    if (!auth || !auth.currentUser) {
+        console.log("[APK FCM] Auth not ready yet; queued native FCM token for login flush.");
+        return false;
+    }
+
+    try {
+        await setDoc(doc(db, "users", auth.currentUser.uid), {
+            fcmToken: cleanToken,
+            fcmTokenUpdated: new Date().toISOString(),
+            fcmPlatform: "android_apk"
+        }, { merge: true });
+        console.log("[APK FCM] ✅ Native FCM token saved to Firestore for", auth.currentUser.uid);
+        return true;
+    } catch (err) {
+        console.error("[APK FCM] Failed to save native FCM token:", err);
+        return false;
+    }
+};
+window.onFcmTokenReceived = window.saveNativeFcmToken;
+
 window.onPushPermissionGranted = async function() {
     console.log("[Push] Permission granted callback invoked.");
     window._registerServiceWorker();

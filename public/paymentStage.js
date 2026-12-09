@@ -256,9 +256,13 @@ async function submitUtrVerification(tournamentId, entryFee) {
     // Send push notification to user device / APK
     try {
       const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+      const authToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
       fetch(`${targetBackendUrl}/send-targeted`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+        },
         body: JSON.stringify({
           uids: [_currentUserId],
           title: "💳 Payment Verification Pending",

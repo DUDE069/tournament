@@ -117,6 +117,11 @@ function listenForForegroundMessages(messaging, onMessage) {
 
 // 5. MAIN SETUP FUNCTION
 export async function setupNotifications(appOrDb, dbOrAuth, maybeAuth) {
+    if (typeof window !== 'undefined' && window.AndroidBridge) {
+        console.log("[NOTIF] Running inside Android APK — skipping web FCM so native FCM token is preserved.");
+        return { enabled: true, native: true };
+    }
+
     let app, db, auth;
     if (maybeAuth) {
         app = appOrDb;

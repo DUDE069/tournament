@@ -1716,9 +1716,13 @@ async function sendDualNotification(userId, { type, title, message, extra = {}, 
 
         // 2. Optional push via backend to wake up closed devices via Google FCM (non-blocking)
         const targetBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+        const authToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
         fetch(`${targetBackendUrl}/send-targeted`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+            },
             body: JSON.stringify({
                 uids: [userId],
                 title: title,
@@ -6507,9 +6511,13 @@ window.sendGlobalNotification = async function () {
 
         // 3. Fire-and-forget push trigger to backend to wake up closed devices via Google FCM
         const blastBackendUrl = window.NPC_BACKEND_URL || "https://npc-secure-backend.onrender.com";
+        const blastAuthToken = auth?.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
         fetch(`${blastBackendUrl}/send-blast`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(blastAuthToken ? { 'Authorization': `Bearer ${blastAuthToken}` } : {})
+            },
             body: JSON.stringify({ title, body, skipInApp: true })
         }).then(res => res.json()).then(data => {
             console.log('[PUSH BLAST DISPATCH RESULT]', data);
