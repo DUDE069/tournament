@@ -6,7 +6,7 @@
 import { app, db, auth } from "./firebase.js";
 
 import {
-  collection, onSnapshot, doc, setDoc, getDoc, serverTimestamp,
+  collection, onSnapshot, doc, setDoc, getDoc, getDocFromServer, serverTimestamp,
   addDoc, updateDoc, query, where, getDocs, arrayUnion, arrayRemove, orderBy, increment,
   runTransaction, writeBatch, limit, deleteDoc
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
@@ -99,6 +99,59 @@ let currentStream = null;
 // const locallyShownPopups = new Set(); // Prevents infinite rollback loops - Replaced with sessionStorage
 let activeParticipantListeners = {}; // Store unsubscribe functions for participant listeners
 
+function isProfileComplete(profile) {
+    if (!profile || typeof profile !== 'object') return false;
+    const hasIdentity = Boolean(
+        (typeof profile.nickname === 'string' && profile.nickname.trim().length > 0) ||
+        (typeof profile.freeFireUid === 'string' && profile.freeFireUid.trim().length > 0)
+    );
+    const hasRole = typeof profile.role === 'string' && profile.role.trim().length > 0;
+    return hasIdentity && hasRole;
+}
+
+async function getDocFresh(docRef, preferServer = false) {
+    if (preferServer) {
+        try {
+            return await getDocFromServer(docRef);
+        } catch (err) {
+            console.warn("[FIRESTORE] Server fetch fallback to cache:", err?.code || err?.message);
+        }
+    }
+    return await getDoc(docRef);
+}
+
+async function hydrateUserProfile(uid, authUser = null, { preferServer = false } = {}) {
+    if (!uid) return null;
+    const userRef = doc(db, "users", uid);
+    let snap = await getDocFresh(userRef, preferServer);
+
+    // If cached doc exists but lacks finalized fields, force a server read once
+    if (snap.exists() && !isProfileComplete(snap.data()) && !preferServer) {
+        snap = await getDocFresh(userRef, true);
+    }
+
+    if (!snap.exists()) return null;
+
+    const merged = { ...snap.data() };
+    try {
+        const privateRef = doc(db, "users", uid, "private", "data");
+        const privateSnap = await getDocFresh(privateRef, preferServer);
+        if (privateSnap.exists()) {
+            const pData = privateSnap.data();
+            if (pData.email !== undefined && pData.email !== null && pData.email !== '') merged.email = pData.email;
+            if (pData.age !== undefined && pData.age !== null) merged.age = pData.age;
+            if (pData.phone !== undefined && pData.phone !== null) merged.phone = pData.phone;
+        }
+    } catch (e) {
+        console.warn("[AUTH] Could not fetch private data:", e?.message || e);
+    }
+
+    if (!merged.email && authUser?.email) {
+        merged.email = authUser.email;
+    }
+    return merged;
+}
+
 window.escHtml = function(str) {
     if (!str) return '';
     return String(str).replace(/[&<>"']/g, function(match) {
@@ -155,7 +208,7 @@ window.playCustomSound = function(type) {
 function handleProfileClick() {
     if (currentUser) {
         // Check if the user's Firestore profile actually finished loading/saving
-        if (!userProfile) {
+        if (!isProfileComplete(userProfile)) {
             showMessage("Profile setup incomplete! Please finish setting up your team.");
             // Force the setup screen back open so they aren't stuck
             if (window.openTeamSetup) {
@@ -1281,12 +1334,10 @@ window.checkAndHandleDeepLink = async function() {
     // User is logged in! (NPC user)
     // CRITICAL: Ensure login modal is NEVER displayed
     if (typeof closeModal === 'function') closeModal();
-    const loginModal = document.getElementById("loginModal");
-    if (loginModal) loginModal.style.display = "none";
     sessionStorage.removeItem("pending_tournament_redirect");
 
     // Wait for userProfile to resolve from Firestore so we don't falsely claim profile is incomplete!
-    if (!userProfile && _profileReadyPromise) {
+    if (!isProfileComplete(userProfile) && _profileReadyPromise) {
         try {
             await Promise.race([
                 _profileReadyPromise,
@@ -1297,13 +1348,11 @@ window.checkAndHandleDeepLink = async function() {
         }
     }
 
-    // Fallback: If userProfile still not set in memory, attempt a direct getDoc
-    if (!userProfile && authedUser) {
+    // Fallback: If userProfile still not set in memory, attempt a direct hydrateUserProfile
+    if (!isProfileComplete(userProfile) && authedUser) {
         try {
-            const snap = await getDoc(doc(db, "users", authedUser.uid));
-            if (snap.exists()) {
-                userProfile = snap.data();
-            }
+            const hydrated = await hydrateUserProfile(authedUser.uid, authedUser, { preferServer: true });
+            if (hydrated) userProfile = hydrated;
         } catch (e) {}
     }
 
@@ -2679,35 +2728,37 @@ window.handleNativeGoogleToken = async function(idToken) {
 // Handle both Popup and Redirect successful logins
 async function handleGoogleLoginResult(result) {
     const user = result.user;
-    const userRef = doc(db, "users", user.uid);
-    const snap = await getDoc(userRef);
-    
-    if (!snap.exists()) {
-        // New Google User - Needs to complete profile
+    const loadedProfile = await hydrateUserProfile(user.uid, user, { preferServer: true });
+
+    if (!isProfileComplete(loadedProfile)) {
+        // New or partial Google User - Needs to complete profile
         sessionStorage.setItem("npc_fresh_registration", "true");
-        document.getElementById("loginModal").style.display = "flex";
-        document.getElementById("loginView").style.display = "none";
-        document.getElementById("createView").style.display = "block";
+        openLogin();
+        showCreate();
         
         // Hide the Email/Password fields since Google handles auth
-        document.getElementById("regEmail").style.display = "none";
+        const regEmail = document.getElementById("regEmail");
+        if (regEmail) regEmail.style.display = "none";
         const passEl = document.getElementById("regPass");
         if(passEl) passEl.parentNode.style.display = "none";
-        document.getElementById("strengthBar").style.display = "none";
+        const sBar = document.getElementById("strengthBar");
+        if (sBar) sBar.style.display = "none";
         const confEl = document.getElementById("regConfirm");
         if(confEl) confEl.parentNode.style.display = "none";
         
         document.getElementById("signupStep1").style.display = "block";
         document.getElementById("roleSelectionArea").style.display = "none";
+        const finalBtn = document.getElementById("finalCompleteBtn");
+        if (finalBtn) finalBtn.style.display = "none";
         
         const verifyBtn = document.getElementById("btnSendOTP");
         if(verifyBtn) verifyBtn.textContent = "Continue to Role Selection";
         
         showMessage("Google account linked! Please complete your profile details.");
     } else {
-        // Existing user - close the modal!
-        const modal = document.getElementById("loginModal");
-        if (modal) modal.style.display = "none";
+        // Existing user - update profile state & close the modal cleanly!
+        userProfile = loadedProfile;
+        closeModal();
         showMessage("Successfully logged in with Google!");
     }
 }
@@ -2753,33 +2804,14 @@ onAuthStateChanged(auth, async (user) => {
         AppLog.info("[AUTH] Browser remembered the user: " + (user.email || "Unknown"));
         currentUser = user;
         
-        // ✅ GHOST FIX: Check if Firestore profile exists
-        const userRef = doc(db, "users", user.uid);
-        let snap;
+        // ✅ GHOST FIX: Fetch authoritative profile from Firestore server (plus private/data)
         try {
-            snap = await getDoc(userRef);
+            userProfile = await hydrateUserProfile(user.uid, user, { preferServer: true });
         } catch (e) {
-            console.error("[GHOST] getDoc failed:", e);
+            console.error("[GHOST] hydrateUserProfile failed:", e);
+            userProfile = null;
             if (typeof _profileReadyResolveFn === 'function') _profileReadyResolveFn(null);
             return;
-        }
-        
-        if (!snap.exists()) {
-            userProfile = null;
-        } else {
-            userProfile = snap.data();
-            // V2 DATA SPLIT: Fetch private fields (email, age) and merge into memory
-            try {
-                const privateSnap = await getDoc(doc(db, "users", user.uid, "private", "data"));
-                if (privateSnap.exists()) {
-                    const pData = privateSnap.data();
-                    userProfile.email = pData.email;
-                    userProfile.age = pData.age;
-                    userProfile.phone = pData.phone;
-                }
-            } catch (e) {
-                console.warn("[AUTH] Could not fetch private data");
-            }
         }
         
         if (typeof _profileReadyResolveFn === 'function') _profileReadyResolveFn(userProfile);
@@ -2788,23 +2820,34 @@ onAuthStateChanged(auth, async (user) => {
         // 🚨 STRICT LIMBO GUARD (Profile Completeness)
         // ==========================================
         const isFreshReg = sessionStorage.getItem("npc_fresh_registration") === "true";
+        const profileComplete = isProfileComplete(userProfile);
+
+        // If user is mid-signup (fresh registration modal is open) and profile isn't saved yet,
+        // keep the signup/role-selection flow running and DO NOT hijack or mark logged in yet.
+        if (isFreshReg && !profileComplete) {
+            console.log("[AUTH] Fresh registration in progress; awaiting createAccount() completion.");
+            return;
+        }
         
-        if (!isFreshReg && !userProfile) {
-            console.warn("🚨 [AUTH] Limbo Profile Detected! Routing to setup...");
-            document.getElementById("loginModal").style.display = "flex";
-            document.getElementById("loginView").style.display = "none";
-            document.getElementById("createView").style.display = "block";
+        if (!isFreshReg && !profileComplete) {
+            console.warn("🚨 [AUTH] Incomplete / Limbo Profile Detected! Routing to setup...");
+            openLogin();
+            showCreate();
             
-            // Hide the Email/Password fields since they are authed via Google or old flow
-            document.getElementById("regEmail").style.display = "none";
+            // Hide the Email/Password fields since they are authed via Google or partial flow
+            const regEmail = document.getElementById("regEmail");
+            if (regEmail) regEmail.style.display = "none";
             const passEl = document.getElementById("regPass");
             if(passEl) passEl.parentNode.style.display = "none";
-            document.getElementById("strengthBar").style.display = "none";
+            const sBar = document.getElementById("strengthBar");
+            if (sBar) sBar.style.display = "none";
             const confEl = document.getElementById("regConfirm");
             if(confEl) confEl.parentNode.style.display = "none";
             
             document.getElementById("signupStep1").style.display = "block";
             document.getElementById("roleSelectionArea").style.display = "none";
+            const finalBtn = document.getElementById("finalCompleteBtn");
+            if (finalBtn) finalBtn.style.display = "none";
             
             // Change button text to reflect completing profile
             const verifyBtn = document.getElementById("btnSendOTP");
@@ -2822,6 +2865,12 @@ onAuthStateChanged(auth, async (user) => {
         AppLog.success("[FIREBASE] All firebase rules are active. Profile data loaded.");
         sessionStorage.removeItem("npc_fresh_registration");
         isLoggedIn = true;
+
+        // Immediately sync authenticated header controls
+        const loginBtnSync = document.getElementById("loginBtn");
+        if (loginBtnSync) loginBtnSync.innerText = "Profile";
+        const walletBtnSync = document.getElementById("walletNavBtn");
+        if (walletBtnSync) walletBtnSync.style.display = "inline-block";
 
         // Deep Link: Automatically open pending tournament registration if user was redirected to sign-in
         const pendingTourneyId = sessionStorage.getItem("pending_tournament_redirect");
@@ -4290,11 +4339,19 @@ function openLogin() {
     if (isInApp) {
         document.querySelectorAll('.in-app-browser-tip').forEach(el => el.style.display = 'block');
     }
-    document.getElementById("loginModal")?.classList.add("active");
+    const modal = document.getElementById("loginModal");
+    if (modal) {
+        modal.style.display = "";
+        modal.classList.add("active");
+    }
 }
 
 function closeModal() {
-    document.getElementById("loginModal")?.classList.remove("active");
+    const modal = document.getElementById("loginModal");
+    if (modal) {
+        modal.classList.remove("active");
+        modal.style.display = "";
+    }
 }
 
 function showCreate() {
@@ -7492,7 +7549,7 @@ async function renderAccountContent(content) {
         const txs = txSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const balance = teamData.lifetimeEarnings || 0;
         
-        const isLeader = (currentUser.uid === teamData.leaderUid);
+        const isLeader = (currentUser.uid === (teamData.leaderId || teamData.leaderUid));
         const upiDisplay = teamData.upiId || 'Not set';
 
         let upiBlock = '';
@@ -7763,8 +7820,28 @@ window.openPersonalProfile = function(...args) {
     const content = document.getElementById("customActionContent");
     if (!content) return;
     document.getElementById("customActionModal").classList.add("active");
-    const roleText = userProfile.isAdmin ? "Admin" : "Standard User";
-    const joinDate = userProfile.createdAt ? new Date(userProfile.createdAt.toDate?.() || userProfile.createdAt).toLocaleDateString() : 'Unknown';
+
+    const roleText = userProfile.isAdmin
+        ? "Admin"
+        : (userProfile.isLeader || userProfile.role === "leader")
+            ? "Team Leader"
+            : userProfile.role === "member"
+                ? "Team Member"
+                : userProfile.role === "viewer"
+                    ? "Viewer"
+                    : "Standard User";
+
+    let joinDate = 'Unknown';
+    if (userProfile.createdAt) {
+        const rawDate = typeof userProfile.createdAt.toDate === 'function'
+            ? userProfile.createdAt.toDate()
+            : (typeof userProfile.createdAt.seconds === 'number'
+                ? new Date(userProfile.createdAt.seconds * 1000)
+                : new Date(userProfile.createdAt));
+        if (!isNaN(rawDate.getTime())) {
+            joinDate = rawDate.toLocaleDateString();
+        }
+    }
 
     content.innerHTML = `
         <div class="modal-header">
@@ -7774,22 +7851,34 @@ window.openPersonalProfile = function(...args) {
         <div style="background:#1a1a1a; padding:20px; border-radius:10px; border:1px solid #333; margin-bottom:20px;">
             <div style="display:flex; align-items:center; gap:15px; margin-bottom:20px;">
                 <div style="width:56px; height:56px; background:var(--npc-glow); border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:24px; color:#000; font-weight:bold;">
-                    ${(userProfile.nickname || userProfile.email || 'U').charAt(0).toUpperCase()}
+                    ${escHtml((userProfile.nickname || userProfile.email || 'U').charAt(0).toUpperCase())}
                 </div>
                 <div>
-                    <div style="color:#fff; font-size:18px; font-weight:bold;">${userProfile.nickname || 'No Nickname'}</div>
-                    <div style="color:var(--npc-glow); font-size:12px;">👤 ${roleText}</div>
+                    <div style="color:#fff; font-size:18px; font-weight:bold;">${escHtml(userProfile.nickname || 'No Nickname')}</div>
+                    <div style="color:var(--npc-glow); font-size:12px;">👤 ${escHtml(roleText)}</div>
                 </div>
             </div>
             <div style="display:grid; gap:10px; color:#ccc; font-size:13px;">
                 <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #333;">
-                    <span style="color:#888;">Email</span> <span style="color:#fff; font-weight:500;">${userProfile.email || 'N/A'}</span>
+                    <span style="color:#888;">Email</span> <span style="color:#fff; font-weight:500;">${escHtml(userProfile.email || currentUser?.email || 'N/A')}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #333;">
-                    <span style="color:#888;">Age</span> <span style="color:#fff; font-weight:500;">${userProfile.age || 'N/A'} years</span>
+                    <span style="color:#888;">Age</span> <span style="color:#fff; font-weight:500;">${userProfile.age ? escHtml(userProfile.age) + ' years' : 'N/A'}</span>
                 </div>
+                ${userProfile.freeFireUid ? `
                 <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #333;">
-                    <span style="color:#888;">Joined Date</span> <span style="color:#fff; font-weight:500;">${joinDate}</span>
+                    <span style="color:#888;">Free Fire UID</span> <span style="color:#fff; font-weight:500;">${escHtml(userProfile.freeFireUid)}</span>
+                </div>` : ''}
+                ${userProfile.teamName ? `
+                <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #00ff88;">
+                    <span style="color:#888;">Team</span> <span style="color:#00ff88; font-weight:600;">${escHtml(userProfile.teamName)}</span>
+                </div>` : ''}
+                ${userProfile.teamCode ? `
+                <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #ffd700;">
+                    <span style="color:#888;">Team Code</span> <span style="color:#ffd700; font-family:monospace; font-weight:700;">${escHtml(userProfile.teamCode)}</span>
+                </div>` : ''}
+                <div style="display:flex; justify-content:space-between; background:#0f0f0f; padding:12px; border-radius:6px; border-left: 2px solid #333;">
+                    <span style="color:#888;">Joined Date</span> <span style="color:#fff; font-weight:500;">${escHtml(joinDate)}</span>
                 </div>
             </div>
         </div>
@@ -7886,6 +7975,11 @@ window.saveProfileUpdate = async function() {
             freeFireUid: newFreeFireUid || "",
             age:         newAge
         });
+        await setDoc(doc(db, "users", currentUser.uid, "private", "data"), {
+            email: userProfile?.email || currentUser.email || "",
+            age: newAge,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
 
         if (userProfile) {
             userProfile.nickname    = newNickname;
@@ -7997,7 +8091,7 @@ window.updateUserPassword = async function(isForgotFlow = false) {
 // ==========================================
 // 3. FINAL CREATE ACCOUNT (Writes to Firestore)
 // ==========================================
-window.createAccount = async function() {
+async function createAccount() {
     const user = auth.currentUser;
     if (!user) {
         showMessage("Session expired. Please log in again.");
@@ -8023,15 +8117,25 @@ window.createAccount = async function() {
     }
 
     try {
-        // Prevent double-writing existing profiles
-        const existingDoc = await getDoc(doc(db, "users", uid));
-        if (existingDoc.exists()) {
+        // Prevent double-writing ONLY if the profile is genuinely complete
+        const existingDoc = await getDocFresh(doc(db, "users", uid), true);
+        if (existingDoc.exists() && isProfileComplete(existingDoc.data())) {
+            userProfile = await hydrateUserProfile(uid, user, { preferServer: true });
+            currentUser = user;
+            isLoggedIn = true;
+            sessionStorage.removeItem("npc_fresh_registration");
+            const loginBtn = document.getElementById("loginBtn");
+            if (loginBtn) loginBtn.innerText = "Profile";
+            const walletBtn = document.getElementById("walletNavBtn");
+            if (walletBtn) walletBtn.style.display = "inline-block";
+            closeModal();
             showMessage("🎉 Account is already fully set up!");
-            setTimeout(() => location.reload(), 1500);
             return;
         }
 
-       let userData = {
+        const existingData = existingDoc.exists() ? existingDoc.data() : {};
+        const signupConsentChecked = Boolean(document.getElementById("signupConsentCheckbox")?.checked);
+        let userData = {
             uid, email, age,
             nickname: document.getElementById("regNickname")?.value.trim() || "",
             freeFireUid: document.getElementById("regUID")?.value.trim() || "",
@@ -8043,8 +8147,9 @@ window.createAccount = async function() {
             teamName: null,
             teamCode: null,
             emailVerified: user.emailVerified || false,
-            createdAt: serverTimestamp(),
-            stats: { tournamentsJoined: 0, tournamentsWon: 0, matchesPlayed: 0 }
+            dpdpConsented: Boolean(existingData.dpdpConsented || signupConsentChecked),
+            createdAt: existingData.createdAt || serverTimestamp(),
+            stats: existingData.stats || { tournamentsJoined: 0, tournamentsWon: 0, matchesPlayed: 0 }
         };
 
         // Team Leader Logic
@@ -8054,7 +8159,6 @@ window.createAccount = async function() {
 
             if (!teamName) {
                 showMessage("Please enter a team name");
-                if (createBtn) { createBtn.disabled = false; createBtn.textContent = originalText; }
                 return;
             }
             if (!teamCode) {
@@ -8083,7 +8187,6 @@ window.createAccount = async function() {
             const enteredCode = document.getElementById("joinCode")?.value.trim().toUpperCase();
             if (!enteredCode) {
                 showMessage("Enter team code");
-                if (createBtn) { createBtn.disabled = false; createBtn.textContent = originalText; }
                 return;
             }
 
@@ -8092,7 +8195,6 @@ window.createAccount = async function() {
 
             if (teamSnap.empty) {
                 showMessage("Invalid team code. Please check with your team leader.");
-                if (createBtn) { createBtn.disabled = false; createBtn.textContent = originalText; }
                 return;
             }
 
@@ -8147,7 +8249,6 @@ window.createAccount = async function() {
                 });
             } catch (err) {
                 showMessage(err.message);
-                if (createBtn) { createBtn.disabled = false; createBtn.textContent = originalText; }
                 return;
             }
 
@@ -8156,96 +8257,93 @@ window.createAccount = async function() {
             userData.teamCode = enteredCode;
             userData.role = "member";
             localStorage.setItem("welcomeTeam", userData.teamName);
-            // 🔄 ADD THIS NEW LINE: Sync past notifications from leader
             await window.syncTeamNotifications(finalTeamData.leaderId, uid);
         }
 
-        // ✅ V2 SECURE DATA SPLIT: Use a transaction-style write with immediate verification
-        try {
-            const batch = writeBatch(db);
-            const publicRef = doc(db, "users", uid);
-            const privateRef = doc(db, "users", uid, "private", "data");
-            const walletRef = doc(db, "users", uid, "wallet", "main");
-            
-            // 1. PUBLIC PROFILE
-            const publicData = { ...userData };
-            delete publicData.email;
-            delete publicData.age;
-            batch.set(publicRef, publicData, { merge: false });
-            
-            // 2. PRIVATE DATA
-            batch.set(privateRef, {
-                email: email,
-                age: age,
-                phone: null,
-                updatedAt: serverTimestamp()
-            });
-            
-            // 3. INITIALIZE WALLET
-            batch.set(walletRef, {
-                balance: 0,
-                updatedAt: serverTimestamp()
-            });
-            
-            await batch.commit();
+        // ✅ V2 SECURE DATA SPLIT: Merge-safe batch write so partial fcmToken/dpdp fields are preserved
+        const batch = writeBatch(db);
+        const publicRef = doc(db, "users", uid);
+        const privateRef = doc(db, "users", uid, "private", "data");
+        const walletRef = doc(db, "users", uid, "wallet", "main");
         
-// ✅ NEW: Setup notifications after account is created
-try {
-    const { setupNotifications } = await import('./notificationService.js'); // Corrected path
-    const result = await setupNotifications(auth.app, db, auth);
-    
-    if (result.enabled) {
-        console.log("[AUTH] 🔔 Notifications enabled!");
-        showMessage("🔔 Notifications enabled!");
-    } else {
-        console.log("[AUTH] Notifications skipped:", result.reason);
-    }
-} catch (notifErr) {
-    console.warn("[AUTH] Notification setup error (non-blocking):", notifErr.message);
-}
-
-           // WITH THIS
-            // ✅ Mark as fresh registration for the Auth listener
-            sessionStorage.setItem("npc_fresh_registration", uid);
+        // 1. PUBLIC PROFILE
+        const publicData = { ...userData };
+        delete publicData.email;
+        delete publicData.age;
+        batch.set(publicRef, publicData, { merge: true });
         
-            userProfile = { ...publicData, email: email, age: age };
+        // 2. PRIVATE DATA
+        batch.set(privateRef, {
+            email: email,
+            age: age,
+            phone: null,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        
+        // 3. INITIALIZE WALLET
+        batch.set(walletRef, {
+            balance: 0,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        
+        await batch.commit();
 
-            isLoggedIn = true;
-            
-            // ✅ FIX: Instantly change the Login button to Profile!
-            const loginBtn = document.getElementById("loginBtn");
-            if (loginBtn) loginBtn.innerText = "Profile";
+        // Update local state immediately from authoritative saved data
+        sessionStorage.removeItem("npc_fresh_registration");
+        currentUser = user;
+        userProfile = {
+            ...existingData,
+            ...publicData,
+            createdAt: existingData.createdAt || new Date(),
+            email: email,
+            age: age
+        };
+        if (typeof _profileReadyResolveFn === 'function') _profileReadyResolveFn(userProfile);
+        isLoggedIn = true;
 
-            showMessage("Account created successfully!");
+        // Update authenticated UI controls and dismiss modal cleanly right away
+        const loginBtn = document.getElementById("loginBtn");
+        if (loginBtn) loginBtn.innerText = "Profile";
+        const walletBtn = document.getElementById("walletNavBtn");
+        if (walletBtn) walletBtn.style.display = "inline-block";
+
         closeModal();
+        showMessage("Account created successfully!");
+
         if (selectedRole === "leader") {
-            setTimeout(() => showMessage(`Team "${userData.teamName}" created! Share code: ${userData.teamCode}`), 1000);
+            setTimeout(() => showMessage(`Team "${userData.teamName}" created! Share code: ${userData.teamCode}`), 900);
         } else if (selectedRole === "join") {
             const welcomeTeam = localStorage.getItem("welcomeTeam");
-            setTimeout(() => { showMessage(`Welcome to team "${welcomeTeam}"!`); localStorage.removeItem("welcomeTeam"); }, 1000);
+            setTimeout(() => {
+                if (welcomeTeam) showMessage(`Welcome to team "${welcomeTeam}"!`);
+                localStorage.removeItem("welcomeTeam");
+            }, 900);
         }
 
-        // THE FIX: Force a page reload so the local memory grabs the newly created profile!
-        setTimeout(() => {
-            location.reload();
-        }, 2000);
-
-        } catch (writeError) {
-            console.error("[GHOST FIX] Profile write failed:", writeError);
-            sessionStorage.setItem("npc_ghost_uid", uid);
-            showMessage("Account created but profile setup incomplete. Please finish setup.");
-            closeModal();
-            // Open recovery modal after short delay
-            setTimeout(() => { if (window.openTeamSetup) window.openTeamSetup(); }, 1500);
+        // Background hydration & notification wiring (non-blocking so modal never stalls)
+        const pendingNativeToken = window._pendingNativeFcmToken || localStorage.getItem('npc_native_fcm_token');
+        if (pendingNativeToken && typeof window.saveNativeFcmToken === 'function') {
+            window.saveNativeFcmToken(pendingNativeToken).catch(() => {});
         }
+        import('./notificationService.js')
+            .then(({ setupNotifications }) => setupNotifications(auth.app, db, auth))
+            .catch(notifErr => console.warn("[AUTH] Notification setup error (non-blocking):", notifErr?.message || notifErr));
+        loadUserWallet().catch(() => {});
+        if (typeof window.listenForApprovals === 'function') window.listenForApprovals(uid);
+        if (typeof initNotifications === 'function') initNotifications();
+        if (typeof renderTournaments === 'function') renderTournaments();
         
     } catch (err) {
         console.error("Account Finalization Error:", err);
-        showMessage("Error: " + err.message);
+        showMessage("Failed to save profile: " + (err?.message || "Please try again."));
     } finally {
-        if (createBtn) { createBtn.disabled = false; createBtn.textContent = originalText || "Create Account"; }
+        if (createBtn) {
+            createBtn.disabled = false;
+            createBtn.textContent = originalText || "Complete Account Setup";
+        }
     }
-};
+}
+window.createAccount = createAccount;
 
 // ==========================================
 // CHANGE PASSWORD FUNCTION (Missing)
@@ -8511,8 +8609,8 @@ window.requestPushFromInfo = async function() {
 // 1. FIX THE "PROFILE BUTTON DOES NOTHING" BUG
 window.handleProfileClick = function() {
     if (currentUser) {
-        // If Firebase logged them in, but Firestore profile is missing
-        if (!userProfile) {
+        // If Firebase logged them in, but Firestore profile is missing or incomplete
+        if (!isProfileComplete(userProfile)) {
             showMessage("Account setup incomplete! Launching setup...");
             window.openTeamSetup();
         } else {
@@ -8539,7 +8637,7 @@ const originalOpenDashboard = window.openDashboard;
 window.openDashboard = window._newOpenDashboard = async function(type) {
     if (!currentUser) { openLogin(); return; }
 
-    if (!userProfile && _profileReadyPromise) {
+    if (!isProfileComplete(userProfile) && _profileReadyPromise) {
         try {
             await Promise.race([
                 _profileReadyPromise,
@@ -8548,16 +8646,14 @@ window.openDashboard = window._newOpenDashboard = async function(type) {
         } catch(e) {}
     }
 
-    if (!userProfile) {
+    if (!isProfileComplete(userProfile)) {
         try {
-            const snap = await getDoc(doc(db, "users", currentUser.uid));
-            if (snap.exists()) {
-                userProfile = snap.data();
-            }
+            const hydrated = await hydrateUserProfile(currentUser.uid, currentUser, { preferServer: true });
+            if (hydrated) userProfile = hydrated;
         } catch(e) {}
     }
 
-    if (!userProfile) {
+    if (!isProfileComplete(userProfile)) {
         const popup = document.getElementById("dashboardPopup");
         const content = document.getElementById("dashboardContent");
         if(popup && content) {
@@ -8585,7 +8681,7 @@ window.openDashboard = window._newOpenDashboard = async function(type) {
 // 3. FIX THE "JOIN NOW SAYS CREATE TEAM" BUG
 const originalHandleJoin = window.handleJoin;
 window.handleJoin = async function(tournamentId) {
-    if ((currentUser || auth.currentUser) && !userProfile && _profileReadyPromise) {
+    if ((currentUser || auth.currentUser) && !isProfileComplete(userProfile) && _profileReadyPromise) {
         try {
             await Promise.race([
                 _profileReadyPromise,
@@ -8593,17 +8689,15 @@ window.handleJoin = async function(tournamentId) {
             ]);
         } catch(e) {}
     }
-    if ((currentUser || auth.currentUser) && !userProfile) {
+    if ((currentUser || auth.currentUser) && !isProfileComplete(userProfile)) {
         try {
             const u = currentUser || auth.currentUser;
-            const snap = await getDoc(doc(db, "users", u.uid));
-            if (snap.exists()) {
-                userProfile = snap.data();
-            }
+            const hydrated = await hydrateUserProfile(u.uid, u, { preferServer: true });
+            if (hydrated) userProfile = hydrated;
         } catch(e) {}
     }
     const isFreshReg = sessionStorage.getItem("npc_fresh_registration") === "true";
-    if (currentUser && !userProfile && !isFreshReg) {
+    if (currentUser && !isProfileComplete(userProfile) && !isFreshReg) {
         showMessage("Please finish your profile setup first!");
         window.openTeamSetup();
         return;
@@ -8613,7 +8707,7 @@ window.handleJoin = async function(tournamentId) {
 
 const originalUpcoming = window.handleUpcomingRegister;
 window.handleUpcomingRegister = async function(tournamentId) {
-    if ((currentUser || auth.currentUser) && !userProfile && _profileReadyPromise) {
+    if ((currentUser || auth.currentUser) && !isProfileComplete(userProfile) && _profileReadyPromise) {
         try {
             await Promise.race([
                 _profileReadyPromise,
@@ -8621,17 +8715,15 @@ window.handleUpcomingRegister = async function(tournamentId) {
             ]);
         } catch(e) {}
     }
-    if ((currentUser || auth.currentUser) && !userProfile) {
+    if ((currentUser || auth.currentUser) && !isProfileComplete(userProfile)) {
         try {
             const u = currentUser || auth.currentUser;
-            const snap = await getDoc(doc(db, "users", u.uid));
-            if (snap.exists()) {
-                userProfile = snap.data();
-            }
+            const hydrated = await hydrateUserProfile(u.uid, u, { preferServer: true });
+            if (hydrated) userProfile = hydrated;
         } catch(e) {}
     }
     const isFreshReg = sessionStorage.getItem("npc_fresh_registration") === "true";
-    if (currentUser && !userProfile && !isFreshReg) {
+    if (currentUser && !isProfileComplete(userProfile) && !isFreshReg) {
         showMessage("Please finish your profile setup first!");
         window.openTeamSetup();
         return;
@@ -8820,15 +8912,25 @@ window.saveGhostProfile = async function() {
         
         await batch.commit();
 
-        sessionStorage.setItem("npc_fresh_registration", uid);
+        sessionStorage.removeItem("npc_fresh_registration");
+        userProfile = { ...publicData, createdAt: new Date(), email: email, age: age };
+        isLoggedIn = true;
+        const loginBtn = document.getElementById("loginBtn");
+        if (loginBtn) loginBtn.innerText = "Profile";
+        const walletBtn = document.getElementById("walletNavBtn");
+        if (walletBtn) walletBtn.style.display = "inline-block";
 
         closeCustomModal();
+        closeModal();
         showMessage("Account setup complete!");
-        setTimeout(() => location.reload(), 1500);
+        loadUserWallet().catch(() => {});
+        if (typeof initNotifications === 'function') initNotifications();
+        if (typeof window.listenForApprovals === 'function') window.listenForApprovals(uid);
         
     } catch (err) {
         console.error(err);
         showMessage("Error: " + err.message);
+    } finally {
         btn.disabled = false;
         btn.textContent = "Save & Complete Account";
     }
@@ -9129,8 +9231,9 @@ window.saveNativeFcmToken = async function(token) {
     window._pendingNativeFcmToken = cleanToken;
     try { localStorage.setItem('npc_native_fcm_token', cleanToken); } catch (_) {}
 
-    if (!auth || !auth.currentUser) {
-        console.log("[APK FCM] Auth not ready yet; queued native FCM token for login flush.");
+    // Never write a partial users/{uid} doc before profile creation/hydration completes
+    if (!auth || !auth.currentUser || !isProfileComplete(userProfile)) {
+        console.log("[APK FCM] Profile/Auth not ready yet; queued native FCM token.");
         return false;
     }
 
