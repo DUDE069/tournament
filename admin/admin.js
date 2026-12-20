@@ -239,6 +239,8 @@ const _listeners = {
     badge: null,
     verifications: null,
     registrations: null,
+    registeredTeams: null,
+    regLogBadge: null,
     tournaments: null,
     calendar: null,
 };
@@ -297,6 +299,7 @@ function showAdminUI() {
 function initAdminListeners() {
     console.log('[INIT] Starting badge listener, tournament loader, and calendar loader...');
     startBadgeListener();
+    startRegisteredTeamsLogListener();
     loadTournaments();
     loadCalendarEvents();
     console.log('[INIT] All admin listeners initialized');
@@ -381,6 +384,7 @@ window.showTab = function (tabName) {
         transactions: "transactionsSection",
         withdrawals: "withdrawalsSection",
         registrations: "registrationsSection",
+    registeredTeams: "registeredTeamsSection",
         qr: "qrSection",
         banners: "bannersSection",
     };
@@ -411,6 +415,10 @@ window.showTab = function (tabName) {
         loadUpcomingRegistrations();
     } else {
         if (_listeners.registrations) { _listeners.registrations(); _listeners.registrations = null; }
+    }
+
+    if (tabName === "registeredTeams") {
+        loadRegisteredTeamsTab();
     }
 };
 
@@ -6947,3 +6955,826 @@ window.seedDefaultBanners = async function () {
         showToast("Error seeding banners: " + err.message, "error");
     }
 };
+
+// =============================================================================
+// REGISTERED TEAMS LOG (DATE-WISE) & CARD MODERATION SYSTEM
+// =============================================================================
+const MODERATION_CONFIG = {
+    restricted: {
+        key: "restricted",
+        label: "Restricted",
+        stamp: "RESTRICTED",
+        icon: "⛔",
+        color: "#ff6b35",
+        notifType: "team_restricted",
+        notifTitle: "⛔ Team Restricted",
+        defaultReason: "Your team has been restricted from this tournament by Admin."
+    },
+    blocked: {
+        key: "blocked",
+        label: "Blocked",
+        stamp: "BLOCKED",
+        icon: "🚫",
+        color: "#ff4444",
+        notifType: "team_blocked",
+        notifTitle: "🚫 Team Blocked",
+        defaultReason: "Your team has been blocked from participating in this tournament."
+    },
+    blacklisted: {
+        key: "blacklisted",
+        label: "Blacklisted",
+        stamp: "BLACKLISTED",
+        icon: "☠️",
+        color: "#dc2626",
+        notifType: "team_blacklisted",
+        notifTitle: "☠️ Team Blacklisted",
+        defaultReason: "Your team has been blacklisted for this tournament due to rule or account violations."
+    },
+    suspended: {
+        key: "suspended",
+        label: "Suspended / Hold",
+        stamp: "SUSPENDED",
+        icon: "⏸️",
+        color: "#f59e0b",
+        notifType: "team_suspended",
+        notifTitle: "⏸️ Registration On Hold",
+        defaultReason: "Your team registration has been temporarily suspended / placed on hold for review."
+    },
+    warned: {
+        key: "warned",
+        label: "Warned / Flagged",
+        stamp: "WARNED",
+        icon: "⚠️",
+        color: "#eab308",
+        notifType: "team_warned",
+        notifTitle: "⚠️ Official Team Warning",
+        defaultReason: "Your team registration has received a formal warning from Admin. Please check tournament guidelines."
+    },
+    cleared: {
+        key: "cleared",
+        label: "Cleared / Active",
+        stamp: "",
+        icon: "✅",
+        color: "#00ff88",
+        notifType: "team_unblocked",
+        notifTitle: "✅ Restriction Cleared",
+        defaultReason: "Your team's restriction/hold for this tournament has been lifted by Admin."
+    }
+};
+
+window._regLogFilter = "all";
+window._regLogRecordsMap = {};
+window._regLogLastSeenMs = Number(localStorage.getItem("npc_admin_reg_log_last_seen") || "0") || 0;
+window._regLogSources = {
+    verifDocs: [],
+    upcomingDocs: [],
+    notifLogs: []
+};
+
+function toMillisSafe(val) {
+    if (!val) return 0;
+    if (typeof val === "number") return val;
+    if (typeof val?.toMillis === "function") return val.toMillis();
+    if (typeof val?.seconds === "number") return val.seconds * 1000;
+    const parsed = Date.parse(val);
+    return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function getLocalDateKey(ms) {
+    if (!ms) return "unknown";
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+}
+
+function formatDateGroupHeader(dateKey) {
+    if (dateKey === "unknown") return "Unknown Date";
+    const now = new Date();
+    const todayKey = getLocalDateKey(now.getTime());
+    const yestKey = getLocalDateKey(now.getTime() - 86400000);
+    const [y, m, d] = dateKey.split("-").map(Number);
+    const label = new Date(y, m - 1, d).toLocaleDateString("en-IN", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric"
+    });
+    if (dateKey === todayKey) return `📅 Today — ${label}`;
+    if (dateKey === yestKey) return `📅 Yesterday — ${label}`;
+    return `📅 ${label}`;
+}
+
+function formatFullDateTime(ms) {
+    if (!ms) return "Unknown Time";
+    return new Date(ms).toLocaleString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true
+    });
+}
+
+function extractAllDocsForLog(snapshot, sourceCollection, stage) {
+    if (!snapshot) return [];
+    const out = [];
+    snapshot.forEach(docSnap => {
+        if (docSnap.ref.parent.parent?.parent?.id !== "tournaments") return;
+        const data = docSnap.data() || {};
+        out.push({
+            id: docSnap.id,
+            tournamentId: docSnap.ref.parent.parent.id,
+            ...data,
+            _sourceCollection: sourceCollection,
+            _stage: stage
+        });
+    });
+    return out;
+}
+
+function normalizePlayersList(record) {
+    if (Array.isArray(record.playersData) && record.playersData.length > 0) {
+        return record.playersData.map((p, idx) => ({
+            uid: p.uid || "—",
+            nickname: p.nickname || p.name || "—",
+            type: p.type || (idx === 0 ? "npc_verified" : "friend")
+        }));
+    }
+    if (Array.isArray(record.uids) && record.uids.length > 0) {
+        return record.uids.map((uid, idx) => ({
+            uid: uid || "—",
+            nickname: record[`nickPlayer${idx + 1}`] || record[`player${idx + 1}Nickname`] || "—",
+            type: record[`typePlayer${idx + 1}`] || (idx === 0 ? "npc_verified" : "friend")
+        }));
+    }
+    return [];
+}
+
+function rebuildRegisteredTeamsRecords() {
+    const merged = new Map();
+
+    const applyRecord = (raw, sourcePriority) => {
+        const tId = raw.tournamentId;
+        const uId = raw.userId || raw.id;
+        if (!tId || !uId) return;
+        const key = `${tId}__${uId}`;
+
+        const regMs =
+            toMillisSafe(raw.registeredAt) ||
+            toMillisSafe(raw.submittedAt) ||
+            toMillisSafe(raw.createdAt) ||
+            toMillisSafe(raw.updatedAt) ||
+            toMillisSafe(raw.processedAt) ||
+            0;
+
+        const prev = merged.get(key);
+        if (!prev) {
+            merged.set(key, {
+                ...raw,
+                recordKey: key,
+                userId: uId,
+                tournamentId: tId,
+                _regTimeMs: regMs,
+                _stages: new Set([raw._stage || raw.stage || "ongoing"]),
+                _logDocId: raw._logDocId || null,
+                _sourcePriority: sourcePriority
+            });
+            return;
+        }
+
+        const nextMod = (raw.moderation && raw.moderation.status)
+            ? raw.moderation
+            : ((prev.moderation && prev.moderation.status) ? prev.moderation : null);
+
+        // Prefer richer live doc fields while preserving earliest registration timestamp and logDocId
+        const earliestMs = (prev._regTimeMs && regMs)
+            ? Math.min(prev._regTimeMs, regMs)
+            : (prev._regTimeMs || regMs);
+
+        const nextStages = new Set(prev._stages);
+        if (raw._stage || raw.stage) nextStages.add(raw._stage || raw.stage);
+
+        merged.set(key, {
+            ...prev,
+            ...raw,
+            recordKey: key,
+            userId: uId,
+            tournamentId: tId,
+            teamId: raw.teamId || prev.teamId || "",
+            teamName: raw.teamName || prev.teamName || "Unnamed Team",
+            teamCode: raw.teamCode || prev.teamCode || "",
+            applicantName: raw.applicantName || prev.applicantName || "",
+            leaderEmail: raw.leaderEmail || raw.loginEmail || prev.leaderEmail || prev.loginEmail || "",
+            loginEmail: raw.loginEmail || raw.leaderEmail || prev.loginEmail || prev.leaderEmail || "",
+            tournamentTitle: raw.tournamentTitle || prev.tournamentTitle || getTournamentDisplayTitle(tId),
+            playersData: (Array.isArray(raw.playersData) && raw.playersData.length) ? raw.playersData : prev.playersData,
+            uids: (Array.isArray(raw.uids) && raw.uids.length) ? raw.uids : prev.uids,
+            moderation: nextMod,
+            _regTimeMs: earliestMs,
+            _stages: nextStages,
+            _logDocId: prev._logDocId || raw._logDocId || null,
+            _archived: Boolean(raw.archived || prev.archived)
+        });
+    };
+
+    // 1. Persistent log records (survive even if tournament deleted)
+    window._regLogSources.notifLogs.forEach(d => applyRecord(d, 1));
+    // 2. Upcoming registrations
+    window._regLogSources.upcomingDocs.forEach(d => applyRecord(d, 2));
+    // 3. Ongoing verifications
+    window._regLogSources.verifDocs.forEach(d => applyRecord(d, 3));
+
+    const list = Array.from(merged.values()).map(item => ({
+        ...item,
+        _stagesList: Array.from(item._stages),
+        _players: normalizePlayersList(item),
+        _dateKey: getLocalDateKey(item._regTimeMs)
+    })).sort((a, b) => (b._regTimeMs || 0) - (a._regTimeMs || 0));
+
+    const map = {};
+    list.forEach(item => { map[item.recordKey] = item; });
+    window._regLogRecordsMap = map;
+    return list;
+}
+
+function updateRegisteredTeamsBadgeAndBanner(records) {
+    const newSinceLast = records.filter(r => r._regTimeMs > window._regLogLastSeenMs);
+    updateTabBadge("registeredTeamsBadge", newSinceLast.length);
+
+    const banner = document.getElementById("regLogSinceLastBanner");
+    const bannerText = document.getElementById("regLogSinceLastText");
+    if (banner && bannerText) {
+        if (newSinceLast.length > 0) {
+            const lastLabel = window._regLogLastSeenMs > 0
+                ? formatFullDateTime(window._regLogLastSeenMs)
+                : "initial sync";
+            bannerText.textContent = `✨ ${newSinceLast.length} team registration(s) caught since last seen (${lastLabel})`;
+            banner.style.display = "flex";
+        } else {
+            banner.style.display = "none";
+        }
+    }
+}
+
+async function syncAdminLastSeenTimestamp() {
+    const localVal = Number(localStorage.getItem("npc_admin_reg_log_last_seen") || "0") || 0;
+    window._regLogLastSeenMs = localVal;
+    try {
+        if (auth.currentUser?.uid) {
+            const uSnap = await getDoc(doc(db, "users", auth.currentUser.uid));
+            if (uSnap.exists()) {
+                const dbMs = toMillisSafe(uSnap.data()?.regLogLastSeenAt);
+                if (dbMs > window._regLogLastSeenMs) {
+                    window._regLogLastSeenMs = dbMs;
+                    localStorage.setItem("npc_admin_reg_log_last_seen", String(dbMs));
+                }
+            }
+        }
+    } catch (_) {}
+}
+
+function startRegisteredTeamsLogListener() {
+    if (_listeners.regLogBadge) return;
+    syncAdminLastSeenTimestamp().then(() => {
+        if (window.currentTab === "registeredTeams") window.renderRegisteredTeamsLog();
+    });
+
+    const handleRefresh = () => {
+        const records = rebuildRegisteredTeamsRecords();
+        updateRegisteredTeamsBadgeAndBanner(records);
+        if (window.currentTab === "registeredTeams") {
+            window.renderRegisteredTeamsLog(records);
+        }
+    };
+
+    const unsubVerif = onSnapshot(query(collectionGroup(db, "verifications")), (snap) => {
+        window._regLogSources.verifDocs = extractAllDocsForLog(snap, "verifications", "ongoing");
+        handleRefresh();
+    }, () => {});
+
+    const unsubUpcoming = onSnapshot(query(collectionGroup(db, "upcomingRegistrations")), (snap) => {
+        window._regLogSources.upcomingDocs = extractAllDocsForLog(snap, "upcomingRegistrations", "upcoming");
+        handleRefresh();
+    }, () => {});
+
+    const unsubLogs = onSnapshot(query(collection(db, "adminNotifications")), (snap) => {
+        const logs = [];
+        snap.forEach(docSnap => {
+            const data = docSnap.data() || {};
+            if (data.type === "team_registration_log") {
+                logs.push({
+                    ...data,
+                    id: data.userId || docSnap.id,
+                    _logDocId: docSnap.id,
+                    _sourceCollection: "adminNotifications",
+                    _stage: data.stage || "ongoing"
+                });
+            }
+        });
+        window._regLogSources.notifLogs = logs;
+        handleRefresh();
+    }, () => {});
+
+    _listeners.regLogBadge = () => {
+        unsubVerif();
+        unsubUpcoming();
+        unsubLogs();
+    };
+}
+
+function loadRegisteredTeamsTab() {
+    if (!_listeners.regLogBadge) {
+        startRegisteredTeamsLogListener();
+    }
+    window.renderRegisteredTeamsLog();
+}
+
+window.setRegLogFilter = function (filterKey) {
+    window._regLogFilter = filterKey;
+    window.renderRegisteredTeamsLog();
+};
+
+window.markRegisteredTeamsSeen = async function () {
+    const nowMs = Date.now();
+    window._regLogLastSeenMs = nowMs;
+    localStorage.setItem("npc_admin_reg_log_last_seen", String(nowMs));
+    try {
+        if (auth.currentUser?.uid) {
+            await setDoc(doc(db, "users", auth.currentUser.uid), {
+                regLogLastSeenAt: serverTimestamp()
+            }, { merge: true });
+        }
+    } catch (_) {}
+    const records = rebuildRegisteredTeamsRecords();
+    updateRegisteredTeamsBadgeAndBanner(records);
+    window.renderRegisteredTeamsLog(records);
+    showToast("Marked all team registrations as seen.", "success");
+};
+
+function renderRegLogFilterPills(records) {
+    const bar = document.getElementById("regLogFilterBar");
+    if (!bar) return;
+
+    const counts = {
+        all: records.length,
+        new: records.filter(r => r._regTimeMs > window._regLogLastSeenMs).length,
+        restricted: records.filter(r => r.moderation?.status === "restricted").length,
+        blocked: records.filter(r => r.moderation?.status === "blocked").length,
+        blacklisted: records.filter(r => r.moderation?.status === "blacklisted").length,
+        suspended: records.filter(r => r.moderation?.status === "suspended").length,
+        warned: records.filter(r => r.moderation?.status === "warned").length
+    };
+
+    const defs = [
+        { key: "all", label: `All (${counts.all})`, color: "#00ff88" },
+        { key: "new", label: `🆕 Since Last Visit (${counts.new})`, color: "#ffd700" },
+        { key: "restricted", label: `⛔ Restricted (${counts.restricted})`, color: "#ff6b35" },
+        { key: "blocked", label: `🚫 Blocked (${counts.blocked})`, color: "#ff4444" },
+        { key: "blacklisted", label: `☠️ Blacklisted (${counts.blacklisted})`, color: "#dc2626" },
+        { key: "suspended", label: `⏸️ Suspended (${counts.suspended})`, color: "#f59e0b" },
+        { key: "warned", label: `⚠️ Warned (${counts.warned})`, color: "#eab308" }
+    ];
+
+    bar.innerHTML = defs.map(d => {
+        const active = window._regLogFilter === d.key;
+        return `<button onclick="window.setRegLogFilter('${d.key}')" style="padding:6px 12px; border-radius:20px; border:1px solid ${active ? d.color : '#333'}; background:${active ? d.color : '#161616'}; color:${active ? '#000' : '#ddd'}; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap;">${d.label}</button>`;
+    }).join("");
+}
+
+window.renderRegisteredTeamsLog = function (precomputedRecords = null) {
+    const container = document.getElementById("registeredTeamsList");
+    if (!container) return;
+
+    const allRecords = precomputedRecords || rebuildRegisteredTeamsRecords();
+    updateRegisteredTeamsBadgeAndBanner(allRecords);
+    renderRegLogFilterPills(allRecords);
+
+    const searchQ = (document.getElementById("regLogSearchInput")?.value || "").trim().toLowerCase();
+    const dateFilter = (document.getElementById("regLogDateFilter")?.value || "").trim();
+    const activeFilter = window._regLogFilter || "all";
+
+    const filtered = allRecords.filter(r => {
+        if (activeFilter === "new" && !(r._regTimeMs > window._regLogLastSeenMs)) return false;
+        if (["restricted", "blocked", "blacklisted", "suspended", "warned"].includes(activeFilter)) {
+            if (r.moderation?.status !== activeFilter) return false;
+        }
+        if (dateFilter && r._dateKey !== dateFilter) return false;
+
+        if (searchQ) {
+            const tTitle = (r.tournamentTitle || getTournamentDisplayTitle(r.tournamentId) || "").toLowerCase();
+            const playersBlob = r._players.map(p => `${p.uid} ${p.nickname}`).join(" ").toLowerCase();
+            const hay = [
+                r.teamName, r.teamId, r.teamCode, r.userId, r.applicantName,
+                r.leaderEmail, r.loginEmail, r.tournamentId, tTitle, playersBlob,
+                r.moderation?.status || ""
+            ].join(" ").toLowerCase();
+            if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+    });
+
+    if (filtered.length === 0) {
+        container.innerHTML = `<div class="empty-state"><span class="emoji">📋</span>No registered teams match this filter yet.</div>`;
+        return;
+    }
+
+    // Group chronologically by calendar date
+    const groups = new Map();
+    filtered.forEach(r => {
+        const dk = r._dateKey || "unknown";
+        if (!groups.has(dk)) groups.set(dk, []);
+        groups.get(dk).push(r);
+    });
+
+    let html = "";
+    groups.forEach((items, dateKey) => {
+        html += `
+            <div class="partition" style="margin-top:20px;">
+                <span class="partition-label new" style="background:rgba(74,144,226,0.14); color:#60a5fa; border-color:#3b82f6;">
+                    ${escHtml(formatDateGroupHeader(dateKey))} (${items.length})
+                </span>
+                <div class="partition-line"></div>
+            </div>
+        `;
+
+        html += items.map(r => {
+            const isNew = r._regTimeMs > window._regLogLastSeenMs;
+            const modStatus = r.moderation?.status;
+            const modCfg = modStatus && MODERATION_CONFIG[modStatus] ? MODERATION_CONFIG[modStatus] : null;
+            const tTitle = r.tournamentTitle || getTournamentDisplayTitle(r.tournamentId);
+            const timeLabel = r._regTimeMs
+                ? new Date(r._regTimeMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true })
+                : "Time N/A";
+            const nonNpcCount = r._players.filter(p => p.type !== "npc_verified" && p.type !== "npc" && p.type !== "NPC User").length;
+            const loginDisplay = r.applicantName || r.leaderEmail || r.loginEmail || r.userId;
+            const borderColor = modCfg ? modCfg.color : (isNew ? "#ffd700" : "#00ff88");
+
+            return `
+                <div class="app-card" onclick="window.openRegisteredTeamDetailModal('${escHtml(r.recordKey)}')" style="cursor:pointer; border-left:4px solid ${borderColor}; transition:transform .12s, border-color .15s;" onmouseover="this.style.transform='translateY(-1px)'" onmouseout="this.style.transform='none'">
+                    <div class="app-card-info" style="min-width:0; flex:1;">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
+                            <span style="font-size:11px; color:#60a5fa; font-weight:700; font-family:monospace;">🕒 ${escHtml(timeLabel)}</span>
+                            <span style="color:#444;">•</span>
+                            <span style="font-size:11px; color:#ccc; font-weight:700;">🏆 ${escHtml(tTitle)}</span>
+                            <span style="font-size:10px; color:#666; font-family:monospace;">(${escHtml(r.tournamentId)})</span>
+                            ${isNew ? `<span style="background:rgba(255,215,0,0.2); color:#ffd700; border:1px solid #ffd700; padding:1px 7px; border-radius:10px; font-size:10px; font-weight:800;">🆕 NEW</span>` : ""}
+                            ${r._archived ? `<span style="background:#222; color:#888; padding:1px 6px; border-radius:6px; font-size:10px;">Archived</span>` : ""}
+                        </div>
+                        <strong style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span>${escHtml(r.teamName || "Unnamed Team")}</span>
+                            <span style="font-family:monospace; font-size:11px; color:#4a90e2; background:rgba(74,144,226,0.12); padding:2px 7px; border-radius:5px;">ID: ${escHtml(r.teamId || "N/A")}</span>
+                            ${r.teamCode ? `<span style="font-family:monospace; font-size:11px; color:#ffd700; background:rgba(255,215,0,0.1); padding:2px 7px; border-radius:5px;">${escHtml(r.teamCode)}</span>` : ""}
+                        </strong>
+                        <small style="color:#aaa; margin-top:4px;">
+                            👤 Registered by Login: <b style="color:#fff;">${escHtml(loginDisplay)}</b>
+                            <span style="color:#666; font-family:monospace;">(${escHtml(r.userId)})</span>
+                        </small>
+                        <small style="color:#888;">
+                            🎮 ${r._players.length} Player(s)
+                            ${nonNpcCount > 0 ? `<span style="color:#ff9f43; margin-left:6px;">• ⚠️ ${nonNpcCount} Non-NPC / Friend ID(s)</span>` : `<span style="color:#00ff88; margin-left:6px;">• ✅ All NPC Accounts</span>`}
+                        </small>
+                    </div>
+                    <div class="app-card-actions" style="flex-direction:column; align-items:flex-end; gap:6px;">
+                        ${modCfg
+                            ? `<span class="status-pill" style="background:${modCfg.color}22; color:${modCfg.color}; border:1px solid ${modCfg.color};">${modCfg.icon} ${modCfg.stamp}</span>`
+                            : `<span class="status-pill pill-accepted">${escHtml((r.status || "pending").toUpperCase())}</span>`
+                        }
+                        <button class="btn-view" onclick="event.stopPropagation(); window.openRegisteredTeamDetailModal('${escHtml(r.recordKey)}')">🔍 Open Card</button>
+                    </div>
+                </div>
+            `;
+        }).join("");
+    });
+
+    container.innerHTML = html;
+};
+
+window.openRegisteredTeamDetailModal = async function (recordKey) {
+    const r = window._regLogRecordsMap[recordKey];
+    if (!r) {
+        showToast("Registration record not found.", "error");
+        return;
+    }
+
+    document.getElementById("registeredTeamDetailModal")?.remove();
+
+    const overlay = document.createElement("div");
+    overlay.id = "registeredTeamDetailModal";
+    overlay.className = "status-modal-overlay";
+    overlay.innerHTML = `
+        <div class="status-modal" style="max-width:720px; width:100%; max-height:92vh; overflow-y:auto; padding:24px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #262626; padding-bottom:14px; margin-bottom:16px;">
+                <div>
+                    <h3 style="margin:0; color:var(--green); font-size:20px;">🛡️ Team Registration Detail Card</h3>
+                    <small style="color:#888;">Exact Team, Registered Login Account, Players &amp; Moderation Controls</small>
+                </div>
+                <button onclick="document.getElementById('registeredTeamDetailModal').remove()" style="background:transparent;border:none;color:#888;font-size:22px;cursor:pointer;">✖</button>
+            </div>
+            <div id="registeredTeamDetailBody">
+                <p style="color:#888; text-align:center; padding:30px;">Loading full login &amp; team verification details…</p>
+            </div>
+        </div>
+    `;
+    overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) overlay.remove();
+    });
+    document.body.appendChild(overlay);
+
+    // Resolve live user login profile, team doc, and authoritative moderation status
+    let userDoc = {};
+    let privDoc = {};
+    let teamDoc = {};
+    let liveMod = r.moderation || null;
+
+    try {
+        const fetches = [
+            getDoc(doc(db, "users", r.userId)).catch(() => null),
+            getDoc(doc(db, "users", r.userId, "private", "data")).catch(() => null),
+            getDoc(doc(db, "tournaments", r.tournamentId, "lockedRegistrations", r.userId)).catch(() => null)
+        ];
+        if (r.teamId) {
+            fetches.push(getDoc(doc(db, "teams", r.teamId)).catch(() => null));
+            fetches.push(getDoc(doc(db, "team_verification_history", r.teamId)).catch(() => null));
+        }
+
+        const results = await Promise.all(fetches);
+        if (results[0]?.exists()) userDoc = results[0].data();
+        if (results[1]?.exists()) privDoc = results[1].data();
+        if (results[2]?.exists()) {
+            const lockedData = results[2].data();
+            if (lockedData?.status && lockedData.status !== "cleared") liveMod = lockedData;
+        }
+        if (r.teamId) {
+            if (results[3]?.exists()) teamDoc = results[3].data();
+            if (results[4]?.exists()) {
+                const histMod = results[4].data()?.moderationByTournament?.[r.tournamentId];
+                if (histMod && histMod.status && histMod.status !== "cleared") {
+                    liveMod = histMod;
+                } else if (histMod && histMod.status === "cleared") {
+                    liveMod = null;
+                }
+            }
+        }
+    } catch (e) {
+        console.warn("Detail fetch warning:", e);
+    }
+
+    const loginName = userDoc.nickname || userDoc.displayName || r.applicantName || teamDoc.leaderName || "N/A";
+    const loginEmail = userDoc.email || privDoc.email || r.leaderEmail || r.loginEmail || "N/A";
+    const tTitle = r.tournamentTitle || getTournamentDisplayTitle(r.tournamentId);
+    const regDateTimeStr = formatFullDateTime(r._regTimeMs);
+    const players = normalizePlayersList(r);
+    const hasNonNpcPlayers = players.some(p => p.type !== "npc_verified" && p.type !== "npc" && p.type !== "NPC User");
+
+    const modCfg = (liveMod && liveMod.status && MODERATION_CONFIG[liveMod.status])
+        ? MODERATION_CONFIG[liveMod.status]
+        : null;
+
+    const playersHtml = players.length === 0
+        ? `<p style="color:#888; font-size:13px;">No player UIDs recorded.</p>`
+        : players.map((p, idx) => {
+            const isNpc = p.type === "npc_verified" || p.type === "npc" || p.type === "NPC User";
+            const isLeader = idx === 0;
+            return `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; background:#0f0f0f; border:1px solid #222; border-radius:8px; padding:10px 12px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span style="color:#888; font-size:12px; font-weight:700;">P${idx + 1}</span>
+                        <span style="color:#fff; font-weight:700; font-size:14px;">${escHtml(p.nickname || "—")}</span>
+                        ${isLeader ? `<span style="background:#ffd700; color:#000; font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px;">👑 Leader</span>` : ""}
+                        ${isNpc
+                            ? `<span style="background:rgba(0,255,136,0.16); color:#00ff88; border:1px solid rgba(0,255,136,0.35); font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">✅ NPC Account</span>`
+                            : `<span style="background:rgba(255,159,67,0.16); color:#ff9f43; border:1px solid rgba(255,159,67,0.35); font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px;">👤 Non-NPC / Friend ID</span>`
+                        }
+                    </div>
+                    <div style="font-family:monospace; font-size:13px; color:#60a5fa; font-weight:700;">UID: ${escHtml(p.uid || "—")}</div>
+                </div>
+            `;
+        }).join("");
+
+    const bodyEl = document.getElementById("registeredTeamDetailBody");
+    if (!bodyEl) return;
+
+    bodyEl.innerHTML = `
+        ${modCfg ? `
+            <div style="background:${modCfg.color}18; border:1px solid ${modCfg.color}; border-radius:10px; padding:12px 14px; margin-bottom:16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <strong style="color:${modCfg.color}; font-size:14px;">${modCfg.icon} Active Card Mark: ${modCfg.stamp}</strong>
+                    <span style="color:#aaa; font-size:11px;">Updated: ${escHtml(formatFullDateTime(toMillisSafe(liveMod.updatedAt)))}</span>
+                </div>
+                <p style="color:#eee; font-size:13px; margin:6px 0 0;">Reason: ${escHtml(liveMod.reason || modCfg.defaultReason)}</p>
+            </div>
+        ` : ""}
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:16px;">
+            <div class="status-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+                <span class="s-label">Exact Team Name</span>
+                <span class="s-value" style="font-size:16px; color:var(--green);">${escHtml(r.teamName || teamDoc.teamName || "N/A")}</span>
+            </div>
+            <div class="status-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+                <span class="s-label">Team ID &amp; Code</span>
+                <span class="s-value" style="font-family:monospace; color:#60a5fa;">${escHtml(r.teamId || "N/A")} ${r.teamCode ? `(${escHtml(r.teamCode)})` : ""}</span>
+            </div>
+            <div class="status-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+                <span class="s-label">Registered Date &amp; Time</span>
+                <span class="s-value" style="color:var(--gold);">${escHtml(regDateTimeStr)}</span>
+            </div>
+            <div class="status-row" style="flex-direction:column; align-items:flex-start; gap:4px;">
+                <span class="s-label">Tournament Registered For</span>
+                <span class="s-value">${escHtml(tTitle)} <small style="color:#888; font-family:monospace;">(${escHtml(r.tournamentId)})</small></span>
+            </div>
+        </div>
+
+        <!-- Registered By (Login Account Identity) -->
+        <div style="background:rgba(74,144,226,0.08); border:1px solid rgba(74,144,226,0.35); border-radius:10px; padding:14px; margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <strong style="color:#60a5fa; font-size:13px; text-transform:uppercase; letter-spacing:.6px;">🔐 Registered By (NPC Login Account)</strong>
+                ${hasNonNpcPlayers ? `<span style="background:rgba(255,159,67,0.18); color:#ff9f43; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:700;">Includes Non-NPC Player IDs</span>` : ""}
+            </div>
+            <div style="display:grid; gap:4px; font-size:13px;">
+                <div><span style="color:#888;">Account Name:</span> <b style="color:#fff;">${escHtml(loginName)}</b></div>
+                <div><span style="color:#888;">Login Email:</span> <b style="color:#fff;">${escHtml(loginEmail)}</b></div>
+                <div><span style="color:#888;">Login Auth UID:</span> <b style="color:#00ff88; font-family:monospace;">${escHtml(r.userId)}</b></div>
+                <div><span style="color:#888;">Phone / Backup:</span> <span style="color:#ddd;">${escHtml(r.phone || "—")} · ${escHtml(r.backupEmail || "—")}</span></div>
+                <div><span style="color:#888;">Payout UPI / UTR:</span> <span style="color:#ddd;">${escHtml(r.payoutUpiId || "—")} · UTR: ${escHtml(r.utr || r.paymentUtr || "—")}</span></div>
+            </div>
+        </div>
+
+        <!-- Players Registered -->
+        <div style="margin-bottom:18px;">
+            <label style="color:#888; font-size:12px; text-transform:uppercase; letter-spacing:.6px; display:block; margin-bottom:8px;">🎮 Registered Players (UIDs &amp; Names)</label>
+            <div style="display:grid; gap:8px;">
+                ${playersHtml}
+            </div>
+        </div>
+
+        <!-- Moderation Action Card -->
+        <div style="background:#0d0d0d; border:1px solid #2f2f2f; border-radius:12px; padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <strong style="color:#fff; font-size:14px;">⚡ Card Actions &amp; Instant Team Notification</strong>
+                <span style="color:#888; font-size:11px;">Marks this tournament card (&lt;30% overlay) &amp; pushes to APK + Browser</span>
+            </div>
+
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+                ${["Invalid / Fake Player UID", "Non-NPC Multi-Account Abuse", "Rule Violation", "Unpaid / UTR Mismatch", "Suspected Cheating"].map(preset =>
+                    `<button type="button" onclick="document.getElementById('modActionReason').value='${preset}'" style="background:#1a1a1a; color:#bbb; border:1px solid #333; padding:4px 9px; border-radius:14px; font-size:11px; cursor:pointer;">${preset}</button>`
+                ).join("")}
+            </div>
+
+            <textarea id="modActionReason" rows="2" placeholder="Optional reason sent in notification &amp; shown when team taps the marked card..." style="width:100%; padding:10px; background:#141414; color:#fff; border:1px solid #333; border-radius:8px; font-family:inherit; font-size:13px; margin-bottom:12px;">${escHtml(liveMod?.reason || "")}</textarea>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px;">
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'restricted')" style="padding:10px 8px; background:rgba(255,107,53,0.18); color:#ff6b35; border:1px solid #ff6b35; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">⛔ Restrict</button>
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'blocked')" style="padding:10px 8px; background:rgba(255,68,68,0.18); color:#ff4444; border:1px solid #ff4444; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">🚫 Block</button>
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'blacklisted')" style="padding:10px 8px; background:rgba(220,38,38,0.22); color:#f87171; border:1px solid #dc2626; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">☠️ Blacklist</button>
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'suspended')" style="padding:10px 8px; background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid #f59e0b; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">⏸️ Suspend / Hold</button>
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'warned')" style="padding:10px 8px; background:rgba(234,179,8,0.18); color:#eab308; border:1px solid #eab308; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">⚠️ Warn / Flag</button>
+                <button onclick="window.applyTeamModeration('${escHtml(r.recordKey)}', 'cleared')" style="padding:10px 8px; background:rgba(0,255,136,0.15); color:#00ff88; border:1px solid #00ff88; border-radius:8px; font-weight:800; cursor:pointer; font-size:13px;">✅ Clear / Unblock</button>
+            </div>
+
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; padding-top:12px; border-top:1px solid #222;">
+                <button onclick="openNotifyModal('${escHtml(r.tournamentId)}', '${escHtml(r.userId)}', '${escHtml(r.teamId || "")}', '${escHtml((r.teamName || "Team").replace(/'/g, "\\'"))}')" style="flex:1; min-width:140px; padding:9px 12px; background:#1f2937; color:#fff; border:1px solid #374151; border-radius:7px; cursor:pointer; font-weight:700; font-size:12px;">💬 Custom Notify Team</button>
+                ${r.teamId ? `<button onclick="document.getElementById('registeredTeamDetailModal')?.remove(); openTeamDetailsModal('${escHtml(r.teamId)}');" style="flex:1; min-width:140px; padding:9px 12px; background:#1f2937; color:#60a5fa; border:1px solid #374151; border-radius:7px; cursor:pointer; font-weight:700; font-size:12px;">👥 Full Team Profile</button>` : ""}
+            </div>
+        </div>
+    `;
+};
+
+window.applyTeamModeration = async function (recordKey, actionKey) {
+    const r = window._regLogRecordsMap[recordKey];
+    const cfg = MODERATION_CONFIG[actionKey];
+    if (!r || !cfg) return;
+
+    const customReason = (document.getElementById("modActionReason")?.value || "").trim();
+    const finalReason = customReason || cfg.defaultReason;
+    const isClear = actionKey === "cleared";
+
+    const tournamentTitle = r.tournamentTitle || getTournamentDisplayTitle(r.tournamentId);
+    const teamName = r.teamName || "Team";
+    const teamId = r.teamId || "";
+    const userId = r.userId;
+    const tournamentId = r.tournamentId;
+
+    const modPayload = isClear
+        ? {
+            status: "cleared",
+            label: cfg.label,
+            stamp: "",
+            reason: finalReason,
+            tournamentId,
+            tournamentTitle,
+            teamId,
+            teamName,
+            userId,
+            updatedAt: serverTimestamp(),
+            updatedBy: auth.currentUser?.uid || "admin"
+        }
+        : {
+            status: actionKey,
+            label: cfg.label,
+            stamp: cfg.stamp,
+            icon: cfg.icon,
+            color: cfg.color,
+            reason: finalReason,
+            tournamentId,
+            tournamentTitle,
+            teamId,
+            teamName,
+            userId,
+            updatedAt: serverTimestamp(),
+            updatedBy: auth.currentUser?.uid || "admin"
+        };
+
+    try {
+        const writeOps = [];
+
+        // 1. Update verification / upcoming registration docs if they exist
+        const verifRef = doc(db, "tournaments", tournamentId, "verifications", userId);
+        const upRef = doc(db, "tournaments", tournamentId, "upcomingRegistrations", userId);
+        const [vSnap, uSnap] = await Promise.all([
+            getDoc(verifRef).catch(() => null),
+            getDoc(upRef).catch(() => null)
+        ]);
+        if (vSnap?.exists()) {
+            writeOps.push(updateDoc(verifRef, { moderation: isClear ? null : modPayload }));
+        }
+        if (uSnap?.exists()) {
+            writeOps.push(updateDoc(upRef, { moderation: isClear ? null : modPayload }));
+        }
+
+        // 2. Update persistent adminNotifications log doc if present
+        if (r._logDocId) {
+            writeOps.push(updateDoc(doc(db, "adminNotifications", r._logDocId), {
+                moderation: isClear ? null : modPayload
+            }));
+        }
+
+        // 3. Authoritative admin-only moderation record on team_verification_history/{teamId}
+        if (teamId) {
+            writeOps.push(setDoc(doc(db, "team_verification_history", teamId), {
+                moderationByTournament: {
+                    [tournamentId]: modPayload
+                }
+            }, { merge: true }));
+        }
+
+        // 4. Authoritative admin-only per-user tournament lock record on lockedRegistrations/{userId}
+        const lockRef = doc(db, "tournaments", tournamentId, "lockedRegistrations", userId);
+        if (isClear) {
+            writeOps.push(deleteDoc(lockRef).catch(() => {}));
+        } else {
+            writeOps.push(setDoc(lockRef, modPayload, { merge: true }));
+        }
+
+        await Promise.all(writeOps);
+
+        // 5. Collect all NPC account recipients for this team & registering user
+        let recipientUids = [userId];
+        if (teamId) {
+            try {
+                const tmSnap = await getDoc(doc(db, "teams", teamId));
+                if (tmSnap.exists() && Array.isArray(tmSnap.data().members)) {
+                    recipientUids = [...new Set([userId, ...tmSnap.data().members.filter(Boolean)])];
+                }
+            } catch (_) {}
+        }
+
+        const notifMessage = isClear
+            ? `Good news! "${teamName}" (${teamId || userId}) has had its restriction cleared for "${tournamentTitle}". ${finalReason}`
+            : `Team "${teamName}" (${teamId || userId}) is ${cfg.stamp} for "${tournamentTitle}". Reason: ${finalReason}`;
+
+        await Promise.all(
+            recipientUids.map(uid => sendDualNotification(uid, {
+                type: cfg.notifType,
+                title: `${cfg.notifTitle} — ${tournamentTitle}`,
+                message: notifMessage,
+                extra: {
+                    tournamentId,
+                    tournamentTitle,
+                    teamId,
+                    teamName,
+                    moderationStatus: isClear ? "cleared" : actionKey,
+                    reason: finalReason
+                },
+                actionLink: `tournament=${tournamentId}`
+            }))
+        );
+
+        // Update local cache immediately so UI refreshes cleanly
+        r.moderation = isClear ? null : { ...modPayload, updatedAt: Date.now() };
+        window._regLogRecordsMap[recordKey] = r;
+        window.renderRegisteredTeamsLog();
+        await window.openRegisteredTeamDetailModal(recordKey);
+
+        showToast(
+            `${cfg.icon} ${teamName} marked ${cfg.label} for ${tournamentTitle} & notified ${recipientUids.length} account(s).`,
+            isClear ? "success" : "warning"
+        );
+    } catch (err) {
+        console.error("[MODERATION ERROR]", err);
+        showToast("Failed to apply moderation: " + (err.message || "Permission Denied"), "error");
+    }
+};
+

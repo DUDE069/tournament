@@ -442,6 +442,12 @@ function resetRegistrationFormState() {
 window.handleUpcomingRegister = async function(tournamentId) {
     if (!currentUser) { openLogin(); return; }
 
+    const modInfo = typeof getTournamentModeration === 'function' ? getTournamentModeration(tournamentId) : null;
+    if (modInfo && ['restricted', 'blocked', 'blacklisted', 'suspended'].includes(modInfo.status)) {
+        window.showModerationOverlayDetails(tournamentId);
+        return;
+    }
+
     const tournament = tournaments.find(t => t.id === tournamentId);
     if (!tournament) { showMessage("Tournament not found"); return; }
 
@@ -620,10 +626,166 @@ window.handleUpcomingRegister = async function(tournamentId) {
 
 
 // ===============================
+// TEAM CARD MODERATION OVERLAY (<30% OPACITY) & REAL-TIME LISTENERS
+// ===============================
+const NPC_MODERATION_STYLES = {
+    restricted:  { stamp: "RESTRICTED",  icon: "⛔", color: "#ff6b35", bg: "rgba(24, 10, 6, 0.24)" },
+    blocked:     { stamp: "BLOCKED",     icon: "🚫", color: "#ff4444", bg: "rgba(24, 6, 8, 0.26)" },
+    blacklisted: { stamp: "BLACKLISTED", icon: "☠️", color: "#dc2626", bg: "rgba(18, 4, 6, 0.28)" },
+    suspended:   { stamp: "SUSPENDED",   icon: "⏸️", color: "#f59e0b", bg: "rgba(24, 16, 4, 0.24)" },
+    warned:      { stamp: "WARNED",      icon: "⚠️", color: "#eab308", bg: "rgba(22, 18, 4, 0.22)" }
+};
+
+function ensureModerationOverlayStyles() {
+    if (document.getElementById("npcModerationOverlayStyles")) return;
+    const style = document.createElement("style");
+    style.id = "npcModerationOverlayStyles";
+    style.textContent = `
+        .npc-card-moderation-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 25;
+            border-radius: inherit;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 14px;
+            cursor: pointer;
+            pointer-events: auto;
+            transition: background 0.2s ease;
+        }
+        .npc-card-moderation-stamp {
+            width: 96%;
+            padding: 11px 8px;
+            border-radius: 10px;
+            border: 2.5px solid var(--mod-color, #ff4444);
+            background: rgba(10, 10, 14, 0.74);
+            color: var(--mod-color, #ff4444);
+            font-family: 'Orbitron', sans-serif;
+            font-weight: 900;
+            font-size: 16px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            transform: rotate(-7deg);
+            box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+            text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+            user-select: none;
+        }
+        .npc-card-moderation-sub {
+            margin-top: 12px;
+            padding: 4px 10px;
+            border-radius: 14px;
+            background: rgba(0, 0, 0, 0.68);
+            color: #fff;
+            font-size: 11px;
+            font-weight: 600;
+            max-width: 94%;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function getModTimeMs(modObj) {
+    if (!modObj || !modObj.updatedAt) return 0;
+    if (typeof modObj.updatedAt === "number") return modObj.updatedAt;
+    if (typeof modObj.updatedAt?.toMillis === "function") return modObj.updatedAt.toMillis();
+    if (typeof modObj.updatedAt?.seconds === "number") return modObj.updatedAt.seconds * 1000;
+    return 0;
+}
+
+function getTournamentModeration(tournamentId) {
+    const userMod = window.userModerationMap?.[tournamentId] || null;
+    const teamMod = window.teamModerationMap?.[tournamentId] || null;
+
+    let chosen = null;
+    if (userMod && teamMod) {
+        chosen = getModTimeMs(userMod) >= getModTimeMs(teamMod) ? userMod : teamMod;
+    } else {
+        chosen = userMod || teamMod;
+    }
+
+    if (!chosen || !chosen.status || chosen.status === "cleared") return null;
+    if (!NPC_MODERATION_STYLES[chosen.status]) return null;
+    return chosen;
+}
+
+function ensureTeamModerationListener() {
+    if (typeof currentUser === "undefined" || !currentUser || !userProfile?.teamId) return;
+    if (window._listeningModerationTeamId === userProfile.teamId && window.teamModerationUnsub) return;
+
+    if (window.teamModerationUnsub) {
+        try { window.teamModerationUnsub(); } catch (_) {}
+        window.teamModerationUnsub = null;
+    }
+    window._listeningModerationTeamId = userProfile.teamId;
+    window.teamModerationMap = window.teamModerationMap || {};
+
+    window.teamModerationUnsub = onSnapshot(doc(db, "team_verification_history", userProfile.teamId), (snap) => {
+        window.teamModerationMap = snap.exists() ? (snap.data()?.moderationByTournament || {}) : {};
+        if (typeof renderTournaments === "function") renderTournaments();
+    }, () => {});
+}
+
+window.showModerationOverlayDetails = function(tournamentId) {
+    const mod = getTournamentModeration(tournamentId);
+    if (!mod) return;
+
+    const cfg = NPC_MODERATION_STYLES[mod.status] || NPC_MODERATION_STYLES.restricted;
+    const tObj = tournaments.find(t => t.id === tournamentId);
+    const tTitle = mod.tournamentTitle || tObj?.title || tournamentId;
+
+    document.getElementById("npcModerationDetailModal")?.remove();
+    const modal = document.createElement("div");
+    modal.id = "npcModerationDetailModal";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.82);display:flex;align-items:center;justify-content:center;z-index:99999;padding:20px;";
+
+    const canProceedWarned = mod.status === "warned";
+    modal.innerHTML = `
+        <div style="background:#141418;border:1.5px solid ${cfg.color};border-radius:14px;max-width:380px;width:100%;padding:24px;text-align:center;position:relative;box-shadow:0 16px 40px rgba(0,0,0,0.65);">
+            <button onclick="document.getElementById('npcModerationDetailModal').remove()" style="position:absolute;top:12px;right:14px;background:transparent;border:none;color:#888;font-size:18px;cursor:pointer;">✖</button>
+            <div style="font-size:44px;margin-bottom:8px;">${cfg.icon}</div>
+            <h3 style="color:${cfg.color};margin:0 0 8px;font-family:'Orbitron',sans-serif;letter-spacing:1.5px;">TEAM ${cfg.stamp}</h3>
+            <p id="npcModDetailTourney" style="color:#ddd;font-size:13px;font-weight:700;margin:0 0 6px;"></p>
+            <p id="npcModDetailTeam" style="color:#888;font-size:12px;margin:0 0 14px;"></p>
+            <div style="background:#0c0c10;border:1px solid #262630;border-radius:10px;padding:12px;margin-bottom:18px;text-align:left;">
+                <div style="color:#888;font-size:11px;text-transform:uppercase;margin-bottom:4px;">Admin Notice / Reason</div>
+                <div id="npcModDetailReason" style="color:#fff;font-size:13px;line-height:1.45;white-space:pre-line;"></div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <button id="npcModCloseBtn" style="flex:1;padding:11px;background:${cfg.color};color:#000;border:none;border-radius:8px;font-weight:800;cursor:pointer;">Got it</button>
+                ${canProceedWarned ? `<button id="npcModProceedBtn" style="flex:1;padding:11px;background:#222;color:#fff;border:1px solid #444;border-radius:8px;font-weight:700;cursor:pointer;">View Card</button>` : ""}
+            </div>
+        </div>
+    `;
+    modal.querySelector("#npcModDetailTourney").textContent = `Tournament: ${tTitle}`;
+    modal.querySelector("#npcModDetailTeam").textContent = `Team: ${mod.teamName || userProfile?.teamName || "Your Team"}${mod.teamId ? ` (${mod.teamId})` : ""}`;
+    modal.querySelector("#npcModDetailReason").textContent = mod.reason || "Action taken by tournament admin.";
+    modal.querySelector("#npcModCloseBtn").onclick = () => modal.remove();
+    const proceedBtn = modal.querySelector("#npcModProceedBtn");
+    if (proceedBtn) {
+        proceedBtn.onclick = () => {
+            modal.remove();
+            if (tObj?.category === "upcoming") window.handleUpcomingRegister(tournamentId);
+            else if (tObj?.category === "ongoing") window.handleJoin(tournamentId);
+        };
+    }
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.remove(); });
+    document.body.appendChild(modal);
+};
+
+// ===============================
 // TOURNAMENT RENDER SYSTEM
 // ===============================
 function renderTournaments() {
     console.log("[DEBUG] Rendering tournaments:", tournaments.length);
+    ensureModerationOverlayStyles();
+    ensureTeamModerationListener();
 
     const ongoing  = document.getElementById("ongoingContainer");
     const upcoming = document.getElementById("upcomingContainer");
@@ -642,6 +804,20 @@ function renderTournaments() {
         // NEW: Bulletproof Room ID & Message Watcher for all active tournaments
 window.roomWatchers = window.roomWatchers || {};
 window.userParticipantDocs = window.userParticipantDocs || {};
+window.moderationWatchers = window.moderationWatchers || {};
+window.userModerationMap = window.userModerationMap || {};
+
+        if (typeof currentUser !== 'undefined' && currentUser && !window.moderationWatchers[t.id]) {
+            const lockRef = doc(db, "tournaments", t.id, "lockedRegistrations", currentUser.uid);
+            window.moderationWatchers[t.id] = onSnapshot(lockRef, (snap) => {
+                const prevJson = JSON.stringify(window.userModerationMap[t.id] || null);
+                const nextVal = snap.exists() ? snap.data() : null;
+                window.userModerationMap[t.id] = nextVal;
+                if (prevJson !== JSON.stringify(nextVal)) {
+                    setTimeout(() => { if (typeof renderTournaments === 'function') renderTournaments(); }, 60);
+                }
+            }, () => {});
+        }
 
         if (typeof currentUser !== 'undefined' && currentUser && userProfile && !window.roomWatchers[t.id]) {
             const pRef = doc(db, "tournaments", t.id, "participants", currentUser.uid);
@@ -898,8 +1074,18 @@ window.userParticipantDocs = window.userParticipantDocs || {};
             cardStyle = 'border-left: 4px solid #ffd700;';
         }
 
+        const activeMod = getTournamentModeration(t.id);
+        const modStyleCfg = activeMod ? NPC_MODERATION_STYLES[activeMod.status] : null;
+        const moderationOverlayHTML = activeMod && modStyleCfg
+            ? `<div class="npc-card-moderation-overlay" style="background:${modStyleCfg.bg}; --mod-color:${modStyleCfg.color};" onclick="event.stopPropagation(); window.showModerationOverlayDetails('${window.escHtml(t.id)}');" title="Click to view moderation notice">
+                    <div class="npc-card-moderation-stamp">${modStyleCfg.icon} ${modStyleCfg.stamp}</div>
+                    <div class="npc-card-moderation-sub">${window.escHtml(activeMod.reason || "Tap for details")}</div>
+               </div>`
+            : "";
+
         const card = `
             <div class="card" style="position:relative; ${cardStyle}">
+                ${moderationOverlayHTML}
                 <div>
                     <!-- CARD HEADER: TITLE & ACTION CLUSTER (INFO, SHARE, 3-DOTS) -->
                     <div class="card-header-bar">
@@ -1404,6 +1590,12 @@ window.checkAndHandleDeepLink = async function() {
 window.handleJoin = async function(tournamentId) {
     if (!currentUser) { openLogin(); return; }
 
+    const modInfo = typeof getTournamentModeration === 'function' ? getTournamentModeration(tournamentId) : null;
+    if (modInfo && ['restricted', 'blocked', 'blacklisted', 'suspended'].includes(modInfo.status)) {
+        window.showModerationOverlayDetails(tournamentId);
+        return;
+    }
+
 
 document.getElementById('player5Container').style.display = 'none';
 
@@ -1883,6 +2075,40 @@ function initRegistrationFormHandler() {
                     }
                 });
             } catch(e) { console.warn("Failed to save lastRegistrationData:", e); }
+
+            // Save persistent date-wise registration log for Admin Registered Teams tab
+            try {
+                const loginAccountName = userProfile?.nickname || userProfile?.displayName || auth.currentUser?.displayName || (userProfile?.email || auth.currentUser?.email || "").split("@")[0] || "";
+                const loginEmail = userProfile?.email || currentUser?.email || auth.currentUser?.email || "";
+                await addDoc(collection(db, "adminNotifications"), {
+                    type: "team_registration_log",
+                    title: `📋 Team Registered: ${userProfile.teamName || "Team"}`,
+                    message: `${loginAccountName || loginEmail || userId} registered "${userProfile.teamName}" (${userProfile.teamId}) for "${tournament?.title || tournamentId}"`,
+                    userId: userId,
+                    applicantName: loginAccountName,
+                    loginEmail: loginEmail,
+                    leaderEmail: loginEmail,
+                    teamId: userProfile.teamId,
+                    teamName: userProfile.teamName,
+                    teamCode: userProfile.teamCode || "",
+                    tournamentId: tournamentId,
+                    tournamentTitle: tournament?.title || tournamentId,
+                    stage: isUpcoming ? "upcoming" : "ongoing",
+                    isResubmission: isEditing,
+                    uids: uids,
+                    playersData: playersData,
+                    phone: formattedPhone,
+                    backupEmail: backupEmail,
+                    payoutUpiId: payoutUpiId,
+                    paymentChoice: paymentChoice,
+                    eventDate: tournament?.eventDate || null,
+                    eventTime: tournament?.eventTime || null,
+                    registeredAt: serverTimestamp(),
+                    createdAt: serverTimestamp()
+                });
+            } catch (logErr) {
+                console.warn("[REG LOG] Could not write persistent registration log:", logErr);
+            }
 
             // Cleanup and UI Feedback
             document.getElementById('submitWaitOverlay')?.remove();
@@ -2495,6 +2721,17 @@ function cleanupListeners() {
         Object.values(window.roomWatchers).forEach(unsub => unsub());
         window.roomWatchers = {};
     }
+    if (window.moderationWatchers) {
+        Object.values(window.moderationWatchers).forEach(unsub => unsub());
+        window.moderationWatchers = {};
+    }
+    if (window.teamModerationUnsub) {
+        try { window.teamModerationUnsub(); } catch (_) {}
+        window.teamModerationUnsub = null;
+    }
+    window._listeningModerationTeamId = null;
+    window.teamModerationMap = {};
+    window.userModerationMap = {};
     window.userParticipantDocs = {};
 }
 
@@ -5546,15 +5783,23 @@ function initNotifications() {
                     window.triggerPushNotification(notif.title || "NPC Esports", notif.message || "New notification");
                 }
 
-                // Check if it's an approval/rejection/room details/payment confirmation and hasn't been shown yet
-                if ((notif.type === "approval" || notif.type === "approved" || notif.type === "rejected" || notif.type === "room_details" || notif.type === "room_blast" || notif.type === "match_started" || notif.type === "payment_confirmed" || notif.type === "status_message" || notif.type === "admin_notice") && !notif.popupShown) {
+                // Check if it's an approval/rejection/room details/payment confirmation/moderation notice and hasn't been shown yet
+                const isModerationNotif = ["team_restricted", "team_blocked", "team_blacklisted", "team_suspended", "team_warned", "team_unblocked"].includes(notif.type);
+                if ((notif.type === "approval" || notif.type === "approved" || notif.type === "rejected" || notif.type === "room_details" || notif.type === "room_blast" || notif.type === "match_started" || notif.type === "payment_confirmed" || notif.type === "status_message" || notif.type === "admin_notice" || isModerationNotif) && !notif.popupShown) {
                     console.log("🚀 Firing Popup for:", notif.type);
                     
                     // Shield the client instantly on the spot before making the async database update call
                     window.shownPopupIds.add(notifId);
                     localStorage.setItem("popupShown_" + notifId, "true");
 
-                    if (notif.type === "approval" || notif.type === "approved") {
+                    if (isModerationNotif) {
+                        const popVariant = notif.type === "team_unblocked"
+                            ? "success"
+                            : (notif.type === "team_warned" || notif.type === "team_suspended" ? "warning" : "error");
+                        showPopup(popVariant, notif.message || notif.title || "Team moderation update.", "Got it", () => {
+                            document.getElementById('customPopup')?.remove();
+                        });
+                    } else if (notif.type === "approval" || notif.type === "approved") {
                         showPopup("success", notif.message || "Your team has been approved!", "Continue →", () => {
                             document.getElementById('customPopup')?.remove();
                             showApprovedReviewInterface(notif.tournamentId, currentUser.uid);
@@ -5644,7 +5889,7 @@ function renderNotificationList(docs, listEl) {
     const now = Date.now();
     const activeDocs = docs.filter(d => {
         const n = d.data();
-        const isPriorityType = (n.type === 'room_details' || n.type === 'confirm_and_continue' || n.type === 'payment_confirmed' || n.type === 'room_blast' || n.type === 'status_message' || n.type === 'admin_notice' || n.type === 'global_alert');
+        const isPriorityType = (n.type === 'room_details' || n.type === 'confirm_and_continue' || n.type === 'payment_confirmed' || n.type === 'room_blast' || n.type === 'status_message' || n.type === 'admin_notice' || n.type === 'global_alert' || ['team_restricted', 'team_blocked', 'team_blacklisted', 'team_suspended', 'team_warned', 'team_unblocked'].includes(n.type));
         if (isPriorityType) {
             const created = n.createdAt?.toDate?.()?.getTime?.() || 0;
             if (created && (now - created) > 24 * 60 * 60 * 1000) return false; // expired after 24h
@@ -5668,7 +5913,13 @@ function renderNotificationList(docs, listEl) {
         limited_start:     '⚡',
         upcoming_approved: '✓',
         status_message:    '💬',
-        room_details:      '🔑'
+        room_details:      '🔑',
+        team_restricted:   '⛔',
+        team_blocked:      '🚫',
+        team_blacklisted:  '☠️',
+        team_suspended:    '⏸️',
+        team_warned:       '⚠️',
+        team_unblocked:    '✅'
     };
 
     const colorMap = {
@@ -5682,7 +5933,13 @@ function renderNotificationList(docs, listEl) {
         limited_start:     '#ffd700',
         upcoming_approved: '#00ff88',
         status_message:    '#3b82f6',
-        room_details:      '#ffd700'
+        room_details:      '#ffd700',
+        team_restricted:   '#ff6b35',
+        team_blocked:      '#ff4444',
+        team_blacklisted:  '#dc2626',
+        team_suspended:    '#f59e0b',
+        team_warned:       '#eab308',
+        team_unblocked:    '#00ff88'
     };
 
     listEl.innerHTML = activeDocs.map(d => {
@@ -5696,7 +5953,7 @@ function renderNotificationList(docs, listEl) {
         // room_details — Room ID & Password (already existed)
         // confirm_and_continue — Payment verified, needs confirmation tap
         // payment_confirmed — Admin manually confirmed payment
-        const isTopPriority = (n.type === 'room_details' || n.type === 'confirm_and_continue' || n.type === 'payment_confirmed' || n.type === 'room_blast' || n.type === 'status_message' || n.type === 'admin_notice' || n.type === 'global_alert');
+        const isTopPriority = (n.type === 'room_details' || n.type === 'confirm_and_continue' || n.type === 'payment_confirmed' || n.type === 'room_blast' || n.type === 'status_message' || n.type === 'admin_notice' || n.type === 'global_alert' || ['team_restricted', 'team_blocked', 'team_blacklisted', 'team_suspended', 'team_warned'].includes(n.type));
         const topPriorityBorder = isTopPriority ? 'border-left:4px solid #ffd700; background:rgba(255,215,0,0.05);' : `border-left:3px solid ${color};`;
         const starBadge = isTopPriority
             ? `<span style="color:#ffd700; font-size:16px; margin-left:4px;" title="Priority — Action Required">⭐</span>`
@@ -5798,6 +6055,18 @@ window.handleNotificationClick = async function(notifId, actionLink, type) {
             if (n.tournamentId && window.showPaymentInterface) {
                 window.showPaymentInterface(n.tournamentId);
             }
+            return;
+        }
+
+        if (["team_restricted", "team_blocked", "team_blacklisted", "team_suspended", "team_warned"].includes(type)) {
+            if (n.tournamentId && typeof getTournamentModeration === 'function' && getTournamentModeration(n.tournamentId)) {
+                window.showModerationOverlayDetails(n.tournamentId);
+                return;
+            }
+            const modPopType = (type === "team_warned" || type === "team_suspended") ? "warning" : "error";
+            showPopup(modPopType, n.message || n.title || "Team moderation notice.", "Got it", () => {
+                document.getElementById('customPopup')?.remove();
+            });
             return;
         }
 
@@ -6638,6 +6907,10 @@ function showPopup(type, message, buttonText = null, action = null) {
         accentColor = '#00ff88';
         icon = '✅';
         title = 'Success!';
+    } else if (type === 'warning') {
+        accentColor = '#f59e0b';
+        icon = '⚠️';
+        title = 'Notice';
     } else if (type === 'info') {
         accentColor = '#00aaff';
         icon = '📢';

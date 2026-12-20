@@ -511,6 +511,10 @@
       📝 Registrations
       <span class="tab-badge" id="registrationBadge" style="display:none">0</span>
     </button>
+    <button class="tab" onclick="showTab('registeredTeams')">
+      📋 Registered Teams
+      <span class="tab-badge" id="registeredTeamsBadge" style="display:none">0</span>
+    </button>
     <button class="tab" onclick="showTab('qr')">
       📱 QR Generator
     </button>
@@ -688,6 +692,36 @@
       </div>
     </div>
 
+    <!-- 📋 REGISTERED TEAMS LOG (Date-wise across all tournaments) -->
+    <div class="section" id="registeredTeamsSection">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">📋 Registered Teams (Date-Wise Log)</h2>
+          <p style="color:#888; font-size:12px; margin:4px 0 0 13px;">All team registrations caught &amp; saved chronologically across tournaments — click any card to inspect login ID, players &amp; moderate.</p>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button onclick="window.markRegisteredTeamsSeen()" style="background:#00ff88; color:#000; border:none; padding:8px 14px; border-radius:6px; cursor:pointer; font-weight:700; font-size:12px;">✓ Mark All Seen</button>
+        </div>
+      </div>
+
+      <div id="regLogSinceLastBanner" style="display:none; background:rgba(255,215,0,0.08); border:1px solid rgba(255,215,0,0.35); border-radius:10px; padding:10px 14px; margin-bottom:14px; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span id="regLogSinceLastText" style="color:var(--gold); font-size:13px; font-weight:700;"></span>
+        <button onclick="window.setRegLogFilter('new')" style="background:rgba(255,215,0,0.18); color:var(--gold); border:1px solid var(--gold); padding:5px 12px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:700;">Show New Only</button>
+      </div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; align-items:center;">
+        <input type="text" id="regLogSearchInput" oninput="window.renderRegisteredTeamsLog()" placeholder="🔍 Search Team Name, Team ID, Code, Login Email/UID, Player UID/Name, Tournament..." style="flex:1; min-width:240px; padding:10px 14px; background:#0f0f0f; color:#fff; border:1px solid #333; border-radius:8px; font-family:inherit; font-size:13px;">
+        <input type="date" id="regLogDateFilter" onchange="window.renderRegisteredTeamsLog()" style="padding:9px 12px; background:#0f0f0f; color:#fff; border:1px solid #333; border-radius:8px; font-family:inherit; font-size:13px;">
+        <button onclick="document.getElementById('regLogDateFilter').value=''; window.renderRegisteredTeamsLog();" style="padding:9px 12px; background:#1f1f1f; color:#aaa; border:1px solid #333; border-radius:8px; cursor:pointer; font-size:12px;">All Dates</button>
+      </div>
+
+      <div id="regLogFilterBar" style="display:flex; gap:8px; margin-bottom:16px; overflow-x:auto; padding-bottom:6px; border-bottom:1px solid #2a2a2a;"></div>
+
+      <div id="registeredTeamsList">
+        <p class="loading-text">Loading registered teams log…</p>
+      </div>
+    </div>
+
     <!-- 💳 TRANSACTION VERIFICATION -->
     <div class="section" id="transactionsSection">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
@@ -839,6 +873,6 @@
   </div><!-- /content -->
 </div><!-- /admin-panel -->
 
-<script type="module" src="admin.js?v=1000023"></script>
+<script type="module" src="admin.js?v=1000024"></script>
 </body>
 </html>
