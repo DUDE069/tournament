@@ -1154,7 +1154,7 @@ window.renderVerificationList = function (snapshot) {
         ? verifDocs
         : mergeApplicationsForTournament(verifDocs, upcomingDocs, window._currentVerificationFilter);
 
-    const { pending, accepted, rejected } = classifyApplications(activeItems);
+    const { pending, accepted, rejected } = classifyUnifiedApplications(activeItems);
 
     if (!pending.length && !accepted.length && !rejected.length) {
         container.innerHTML = `<div class="empty-state"><span class="emoji">✅</span>No applications yet.</div>`;
@@ -2052,7 +2052,7 @@ window.renderUpcomingList = function (snapshot) {
         ? upcomingDocs
         : mergeApplicationsForTournament(verifDocs, upcomingDocs, window._currentUpcomingFilter);
 
-    const { pending, accepted: approved, rejected } = classifyApplications(activeItems);
+    const { pending, accepted: approved, rejected } = classifyUnifiedApplications(activeItems);
 
     if (!pending.length && !approved.length && !rejected.length) {
         container.innerHTML = `<div class="empty-state"><span class="emoji">📋</span>No registrations found for this filter.</div>`;
