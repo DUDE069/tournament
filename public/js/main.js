@@ -902,8 +902,9 @@ window.userModerationMap = window.userModerationMap || {};
         if (t.category === "ongoing") {
             // ONGOING LOGIC
             const hasStarted = t.endTime && now > t.endTime;
-            const joinDisabled = hasStarted ? 'disabled' : '';
-            const joinStyle = hasStarted ? 'opacity:0.6;cursor:not-allowed;' : '';
+            const isClosed = Boolean(hasStarted || t.status === 'closed');
+            const joinDisabled = isClosed ? 'disabled' : '';
+            const joinClass = isClosed ? 'join-btn btn-closed' : 'join-btn';
             
             if (!hasStarted && t.endTime) {
                 timerHTML = `
@@ -953,7 +954,7 @@ window.userModerationMap = window.userModerationMap || {};
                         style="background: #ff4444; border-color: #ff4444; color: #fff; box-shadow: 0 0 15px rgba(255,68,68,0.4);">
                         ❌ Re-verify Payment
                     </button>`;
-            } else if (isApprovedOngoing && !hasStarted) {
+            } else if (isApprovedOngoing && !isClosed) {
                 buttonHTML = `
                     <button class="join-btn" onclick="handleJoin('${t.id}')"
                         style="background: #00ff88; border-color: #00ff88; color: #000; box-shadow: 0 0 15px rgba(0,255,136,0.4);">
@@ -961,8 +962,8 @@ window.userModerationMap = window.userModerationMap || {};
                     </button>`;
             } else {
                 buttonHTML = `
-                    <button class="join-btn" onclick="handleJoin('${t.id}')" ${joinDisabled} style="${joinStyle}">
-                        ${hasStarted ? "Closed" : "Join Now"}
+                    <button class="${joinClass}" onclick="handleJoin('${t.id}')" ${joinDisabled}>
+                        ${isClosed ? "Closed" : "Join Now"}
                     </button>`;
             }
                 // ✅ ADD THE NEW CODE RIGHT HERE, before the closing } of the ongoing block
@@ -1042,6 +1043,11 @@ window.userModerationMap = window.userModerationMap || {};
                     <button class="join-btn" onclick="handleUpcomingRegister('${t.id}')"
                         style="background: #00ff88; border-color: #00ff88; color: #000; box-shadow: 0 0 15px rgba(0,255,136,0.4);">
                         💳 Pay Now
+                    </button>`;
+            } else if (t.status === 'closed') {
+                buttonHTML = `
+                    <button class="join-btn btn-closed" disabled>
+                        Closed
                     </button>`;
             } else {
                 buttonHTML = `
@@ -9596,8 +9602,42 @@ window.triggerPushNotification = function(title, body, options = {}) {
 // =============================================================================
 // PART 3.4 — 12-SLOT MANUAL LEADERBOARD GRID
 // =============================================================================
+const LEADERBOARD_ACRONYMS = new Set(['BGMI', 'FF', 'TDM', 'BR', 'CS', 'AM', 'PM', 'NPC', 'ESP', 'UID', 'UPI', 'MVP']);
+
+function formatLeaderboardTitle(rawTitle) {
+    if (!rawTitle || typeof rawTitle !== 'string') return '';
+    let s = rawTitle.trim();
+    if (!s) return '';
+
+    // Normalize slug-style time expressions (display layer only; does not mutate DB keys)
+    s = s.replace(/\b(\d{1,2})-(\d{2})-(am|pm)\b/gi, (_, h, m, ap) => `${h}:${m} ${ap.toUpperCase()}`);
+    s = s.replace(/\b(\d{1,2})-(am|pm)\b/gi, (_, h, ap) => `${h}:00 ${ap.toUpperCase()}`);
+    s = s.replace(/\b(\d{1,2}):(\d{2})\s*(am|pm)\b/gi, (_, h, m, ap) => `${h}:${m} ${ap.toUpperCase()}`);
+
+    const isSlug = /[a-z0-9][-_][a-z0-9]/i.test(s);
+    if (isSlug) {
+        s = s.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+        s = s.split(' ').map(word => {
+            const upper = word.toUpperCase();
+            if (LEADERBOARD_ACRONYMS.has(upper)) return upper;
+            if (/^\d+(?::\d{2})?$/.test(word)) return word;
+            return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+        }).join(' ');
+    }
+
+    s = s.replace(/\b(Custom Room)\s+([^()]+)$/i, (_, base, tail) => {
+        const cleanTail = tail.trim();
+        if (!cleanTail) return base;
+        return `Custom Room (${cleanTail})`;
+    });
+
+    return s;
+}
+window.formatLeaderboardTitle = formatLeaderboardTitle;
+
 window.renderLeaderboard = async function(tournamentId) {
     const container = document.getElementById("leaderboardTableBody") || document.getElementById("leaderboardContainer") || document.querySelector(".leaderboard-table tbody");
+    const emptyBanner = document.getElementById("leaderboardEmptyState");
     if (!container) return;
     container.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:20px; color:#666;">Loading...</td></tr>`;
     try {
@@ -9617,8 +9657,17 @@ window.renderLeaderboard = async function(tournamentId) {
             }
         });
         let html = ""; const rankColors = { 1: "gold", 2: "silver", 3: "#cd7f32" };
+        let hasScores = false;
         for (let i = 1; i <= 12; i++) {
             const d = existing[i]; const color = rankColors[i] || "#aaa";
+            if (d && (
+                (d.teamName && String(d.teamName).trim() !== "" && d.teamName !== "-" && d.teamName !== "—") ||
+                (d.highestKill && String(d.highestKill).trim() !== "" && d.highestKill !== "-" && d.highestKill !== "—") ||
+                (d.kills !== undefined && d.kills !== null && d.kills !== "" && d.kills !== "-") ||
+                (d.totalKills !== undefined && d.totalKills !== null && d.totalKills !== "" && d.totalKills !== "-")
+            )) {
+                hasScores = true;
+            }
             
             // To be accurate, nicknames require reading the team data or we can just use teamName if not available
             html += `<tr style="${d ? "" : "opacity:0.4;"}">
@@ -9629,6 +9678,9 @@ window.renderLeaderboard = async function(tournamentId) {
             </tr>`;
         }
         container.innerHTML = html;
+        if (emptyBanner) {
+            emptyBanner.style.display = hasScores ? "none" : "block";
+        }
         
         // Also fix the table header if possible (if using an old header id)
         const thead = container.parentElement?.querySelector("thead tr");
@@ -9638,7 +9690,7 @@ window.renderLeaderboard = async function(tournamentId) {
         
         const heading = document.querySelector("#leaderboard h2");
         if (heading && tournament.title) {
-            heading.innerText = `Leaderboard: ${tournament.title}`;
+            heading.innerText = `Leaderboard: ${formatLeaderboardTitle(tournament.title)}`;
         }
     } catch (err) { container.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#ff4444;">Error.</td></tr>`; }
 };

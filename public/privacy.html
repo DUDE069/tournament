@@ -49,6 +49,7 @@
     a.back-link:hover { text-decoration: underline; }
     .badge { display: inline-block; background: rgba(0, 255, 136, 0.12); color: #00ff88; border: 1px solid rgba(0, 255, 136, 0.3); padding: 4px 10px; border-radius: 20px; font-size: 12px; margin-bottom: 20px; }
     .card-box { background: #121212; border: 1px solid #262626; border-radius: 10px; padding: 18px 20px; margin: 16px 0; }
+    .todo-note { background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin: 12px 0; }
   </style>
 </head>
 <body>
@@ -57,62 +58,55 @@
   <h1>Privacy Policy</h1>
   <div class="badge">Last Updated: December 2026</div>
 
-  <p>NPC's Esports Tournaments ("we," "our," or "us") is dedicated to protecting your personal data and respecting your privacy rights. This Privacy Policy &amp; Consent Notice details our data collection, processing, retention, and security practices under applicable laws including the Digital Personal Data Protection Act (DPDP Act), 2023 and the DPDP Rules, 2025 of India.</p>
+  <p><strong>NPC Tournaments</strong> ("we," "our," or "us") operates the tournament platform at <code>npc-tournament.onrender.com</code>. (Note: <strong>NPC Esports</strong> is our competitive team, and <strong>NPC Universe ESP</strong> is our official social media handle.) This Privacy Policy explains what player data we collect, how we use it, and how to contact us regarding privacy requests.</p>
 
   <h2>1. Information We Collect</h2>
   <ul>
-    <li><strong>Personal Identifiers:</strong> Account nickname, email address, phone number, and verified age (strictly verifying 18+ requirement).</li>
-    <li><strong>In-Game Telemetry:</strong> In-game usernames, player UIDs (BGMI / Free Fire), team rosters, and match statistics.</li>
-    <li><strong>Financial Data:</strong> UPI ID provided strictly for processing withdrawal payouts. <strong>Note:</strong> We do not store complete bank account numbers, debit/credit card CVVs, or UPI PINs. All payments are verified directly through official UPI networks to the NPC Admin Account.</li>
-    <li><strong>Technical &amp; Device Information:</strong> IP address, browser type, operating system, and push notification tokens (if permitted).</li>
+    <li><strong>Account &amp; Profile Details:</strong> Account nickname, email address, phone number (if provided), self-reported age, and preferred in-game role.</li>
+    <li><strong>Game &amp; Team Details:</strong> In-game usernames (IGN), player UIDs (BGMI / Free Fire), team name, team code, and team roster details needed to run lobbies and leaderboards.</li>
+    <li><strong>Payment Verification &amp; Payout Details:</strong> For paid tournaments, we store submitted 12-digit UPI UTR reference numbers and optional payment screenshots for manual admin verification. If you request a wallet withdrawal, we store the UPI ID you provide. <strong>We do not collect or store banking passwords, debit/credit card CVVs, or UPI PINs.</strong></li>
+    <li><strong>Technical &amp; Consent Records:</strong> IP address, browser user agent, timestamps (recorded for DPDP consent logging and security), and optional push notification tokens if you enable alerts.</li>
   </ul>
 
-  <h2>2. How We Use Your Information</h2>
+  <h2>2. How We Use Your Information (No Sale of Personal Data)</h2>
+  <p>We <strong>do not sell, rent, or trade your personal data</strong>. Player data is used strictly for:</p>
   <ul>
-    <li>To securely authenticate your account and maintain tournament brackets.</li>
-    <li>To verify participant identities and enforce anti-cheat / fair play rules.</li>
-    <li>To process tournament registrations, prize pool allocations, and instant wallet withdrawals.</li>
-    <li>To broadcast match room details, schedule changes, and critical security notices.</li>
+    <li>Authenticating accounts, forming squads, and coordinating match rooms.</li>
+    <li>Checking UIDs/rosters for fair-play enforcement and leaderboard scoring.</li>
+    <li>Manually verifying entry-fee UTRs and processing prize/withdrawal payouts.</li>
+    <li>Sending essential match room credentials, schedule updates, or support responses.</li>
   </ul>
 
-  <h2>3. Information Sharing &amp; Third Parties</h2>
-  <p>We do not sell, rent, or trade your personal data. Data is shared exclusively with:</p>
-  <ul>
-    <li><strong>Infrastructure Providers:</strong> Encrypted hosting and cloud database infrastructure (Firebase / Google Cloud, Render).</li>
-    <li><strong>Statutory Authorities:</strong> Disclosed only when strictly mandated by legal subpoenas, court orders, or law enforcement to investigate cheating, financial fraud, or AML violations.</li>
-  </ul>
+  <h2>3. Infrastructure &amp; Limited Sharing</h2>
+  <p>Data is stored and processed using cloud infrastructure providers (<strong>Firebase / Google Cloud</strong> and <strong>Render</strong>) to run the website, authentication, database, and backend APIs. Information may also be disclosed if required by applicable law or lawful authority requests.</p>
 
-  <h2>4. Data Security Standards</h2>
+  <h2>4. Security Practices</h2>
   <div class="card-box">
-    <p>We implement rigorous multi-layered security controls to protect player information:</p>
+    <p>We use standard technical controls appropriate for a community tournament platform:</p>
     <ul>
-      <li><strong>Encryption in Transit &amp; at Rest:</strong> All web communication uses industry-standard TLS/HTTPS protocols with modern cipher suites.</li>
-      <li><strong>Database Access Matrices:</strong> Cloud Firestore security rules strictly isolate player documents, preventing unauthorized cross-user reads or tampering.</li>
-      <li><strong>Zero Sensitive Financial Data:</strong> No payment passwords, PINs, or card credentials ever traverse or get stored on our servers.</li>
-      <li><strong>No External Middlemen:</strong> All operations are handled solely through our verified portal and official admin channel.</li>
+      <li><strong>HTTPS/TLS Encryption:</strong> Web traffic and API requests are transmitted over encrypted HTTPS connections.</li>
+      <li><strong>Authentication &amp; Database Rules:</strong> Firebase Authentication and Cloud Firestore security rules restrict user account and registration writes/reads.</li>
+      <li><strong>No Sensitive Banking Secrets:</strong> No UPI PINs, banking passwords, or card CVVs are collected or stored.</li>
     </ul>
   </div>
 
-  <h2>5. Rights Under the DPDP Act, 2023 &amp; DPDP Rules, 2025 (India)</h2>
-  <p>In compliance with India's Digital Personal Data Protection Act, 2023 and DPDP Rules, 2025, you retain the following rights over your personal data:</p>
-  <ul>
-    <li><strong>Right to Access Information:</strong> You may request a summary of personal data being processed by us and the identities of processors with whom it is shared.</li>
-    <li><strong>Right to Correction &amp; Erasure:</strong> You can request corrections to inaccurate profile data or request account erasure once statutory retention requirements end.</li>
-    <li><strong>Right to Withdraw Consent:</strong> You may adjust or withdraw consent at any time as easily as you gave it via the "Manage Data Preferences" link in the footer or by emailing our Grievance Officer.</li>
-    <li><strong>Right to Nominate:</strong> You may nominate another individual to exercise your rights under the DPDP Act in the event of death or incapacity.</li>
-    <li><strong>Right of Grievance Redressal &amp; DPBI Escalation:</strong> You may lodge a grievance with our Grievance Officer below, and if unresolved, you have the right to file a complaint with the <strong>Data Protection Board of India (DPBI)</strong>.</li>
-  </ul>
+  <h2>5. Your Privacy Choices &amp; DPDP Act Rights (India)</h2>
+  <p>You may request access to, correction of, or deletion of your account data, or withdraw consent via the "Manage Data Preferences" link on the homepage or by emailing our support contact below. Note that withdrawing essential tournament-processing consent may prevent participation in active events.</p>
+  <p><strong>Minors / Age Notice:</strong> Registration currently accepts ages 12–60. Players under 18 should obtain parent or guardian permission before registering or participating in events. We do not run targeted advertising directed at minors.</p>
+  <div class="todo-note"><strong>TODO (Owner):</strong> Confirm whether paid-entry tournaments are restricted to 18+ only (and enforce in signup/registration if required) and add the full name of the designated Grievance Officer below.</div>
 
-  <h2>6. Data Fiduciary Identity &amp; Children's Data</h2>
-  <p>NPC's Esports Tournaments acts as the Data Fiduciary under the DPDP Act, determining the purpose and means of data processing for fair competitive tournament operations. Personal data of individuals under 18 years of age requires verifiable parental/guardian consent under the DPDP Act, and we do not engage in behavioral tracking or targeted advertising directed at minors.</p>
+  <h2>6. Independent Organizer Notice</h2>
+  <p>NPC Tournaments is an independent community tournament platform and is not affiliated with, sponsored by, or endorsed by Garena / Free Fire or Krafton / BGMI.</p>
 
-  <h2>7. Grievance Redressal &amp; Support</h2>
-  <p>If you have any grievances, inquiries, or account requests, contact our Grievance Officer:</p>
+  <h2>7. Contact, Takedown &amp; Privacy Requests</h2>
+  <p>For privacy, data-deletion, takedown, or grievance requests, contact us through our official channels:</p>
   <ul>
-    <li><strong>Email:</strong> supportnpcesports@gmail.com</li>
-    <li><strong>Phone:</strong> +91 81339 07850</li>
+    <li><strong>Email:</strong> <a href="mailto:supportnpcesports@gmail.com" style="color:#00ff88;">supportnpcesports@gmail.com</a></li>
+    <li><strong>Phone / Support:</strong> +91 81339 07850</li>
+    <li><strong>Discord:</strong> <a href="https://discord.gg/y9bTnNVh3S" target="_blank" rel="noopener noreferrer" style="color:#5865F2;">discord.gg/y9bTnNVh3S</a></li>
+    <li><strong>WhatsApp Community:</strong> <a href="https://chat.whatsapp.com/L7cf0LCwP8qDNEtf6GVt2N" target="_blank" rel="noopener noreferrer" style="color:#25D366;">Join WhatsApp</a></li>
     <li><strong>Instagram:</strong> <a href="https://www.instagram.com/npc_universe.esp?utm_source=ig_web_button_share_sheet&amp;vrfl=ZDNlZDc0MzIxNw==" target="_blank" rel="noopener noreferrer" style="color:#00ff88;">@npc_universe.esp</a></li>
-    <li><strong>Resolution Commitment:</strong> Acknowledged within 24-48 hours and resolved within statutory guidelines.</li>
+    <li><strong>Grievance Officer:</strong> <em>TODO: Insert full name of Grievance Officer</em></li>
   </ul>
 
   <hr style="border: 0; border-top: 1px solid #222; margin: 40px 0 20px;">
@@ -129,7 +123,7 @@
     <span style="color:#444;">•</span>
     <a href="contact.html" style="color: #888; text-decoration: none;">Contact Us</a>
   </div>
-  <p style="text-align: center; color: #555; font-size: 12px; margin-top: 15px;">© 2026 NPC's Esports Tournaments | All Rights Reserved</p>
+  <p style="text-align: center; color: #555; font-size: 12px; margin-top: 15px;">© 2026 NPC Tournaments | All Rights Reserved</p>
 
 </body>
 </html>

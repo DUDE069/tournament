@@ -6,7 +6,8 @@
   "scripts": {
     "test:rules": "jest tests/rules.test.js",
     "test:server": "jest tests/server.test.js",
-    "test:all": "firebase emulators:exec \"jest\""
+    "test:all": "firebase emulators:exec \"jest\"",
+    "health:check": "node scripts/daily-health-check.js"
   },
   "repository": {
     "type": "git",
